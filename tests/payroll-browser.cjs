@@ -122,6 +122,16 @@ const fixtures={
     assert.equal(savedAmounts.holiRateVal,30960);
     assert.equal(savedAmounts.bonus,100000);
     assert.equal(savedAmounts.etc,12500);
+    assert.equal(await page.locator('#psDeductArea').isVisible(),true);
+    assert.equal(await page.locator('#psDeductTotal').innerText(),'₩0');
+    assert.equal(await page.locator('#psGross').innerText(),await page.locator('#psTotal').innerText());
+    await page.evaluate(()=>{psCurrentEmp.empType='프리랜서';calcPayTotal();});
+    assert.notEqual(await page.locator('#psDeductTotal').innerText(),'₩0');
+    assert.equal(await page.locator('#psDeductHeading').isVisible(),true);
+    await page.evaluate(()=>{psCurrentEmp.empType='기타';calcPayTotal();});
+    assert.equal(await page.locator('#psDeductTotal').innerText(),'₩0');
+    assert.equal(await page.locator('#psDeductHeading').isVisible(),false);
+    assert.equal(await page.locator('#psDeductList').innerText(),'');
     const fonts=await page.evaluate(()=>['psHoliRateInput','psBonus','psEtc','psHoliTotal'].map(id=>{
       const style=getComputedStyle(document.getElementById(id));
       return {family:style.fontFamily,size:style.fontSize,weight:style.fontWeight};
@@ -155,12 +165,17 @@ const fixtures={
     const narrow=await page.evaluate(()=>({
       overflow:document.documentElement.scrollWidth>innerWidth,
       rowTops:[...document.querySelectorAll('.ps-holiday-grid .ps-payment-field')].map(el=>el.getBoundingClientRect().top),
+      holiday:[document.querySelector('.ps-holiday-row .ps-item-title'),...document.querySelectorAll('.ps-holiday-grid .ps-payment-field')].map(node=>{
+        const r=node.getBoundingClientRect();return {center:r.top+r.height/2,left:r.left,right:r.right};
+      }),
       extras:[...document.querySelectorAll('.ps-extra-row')].map(row=>[...row.children].map(node=>{
         const r=node.getBoundingClientRect();return {center:r.top+r.height/2,left:r.left,right:r.right};
       }))
     }));
     assert.equal(narrow.overflow,false);
     assert.ok(Math.max(...narrow.rowTops)-Math.min(...narrow.rowTops)<2,'Holiday fields must share one row');
+    assert.ok(Math.max(...narrow.holiday.map(r=>r.center))-Math.min(...narrow.holiday.map(r=>r.center))<2,'Holiday title and values must share one row');
+    for(let i=1;i<narrow.holiday.length;i++)assert.ok(narrow.holiday[i-1].right<=narrow.holiday[i].left,'Holiday columns must not overlap');
     for(const row of narrow.extras){
       assert.ok(Math.max(...row.map(r=>r.center))-Math.min(...row.map(r=>r.center))<2,'Label, memo and amount must share one row');
       assert.ok(row[0].right<=row[1].left&&row[1].right<=row[2].left,'Allowance columns must not overlap');

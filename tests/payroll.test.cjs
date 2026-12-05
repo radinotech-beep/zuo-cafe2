@@ -114,6 +114,23 @@ test('absence detail is not repeated below its summary, including existing confi
   assert.deepEqual(payroll.displayNotes({confirmed:true,holidayNotes:[detail]},assessment,0),[detail]);
 });
 
+test('deduction summary always shows zero and clears stale tax details when deductions disappear',async()=>{
+  const {context:c,element}=environment();
+  await c.openPayslip(emp.id);
+  assert.equal(element('psDeductArea').style.display,'block');
+  assert.equal(element('psDeductTotal').textContent,'₩0');
+  assert.equal(element('psDeductHeading').style.display,'none');
+  c.calcTax=()=>({deductions:[{label:'테스트 공제',amt:3300}],totalDeduct:3300});
+  c.calcPayTotal();
+  assert.equal(element('psDeductTotal').textContent,'₩3,300');
+  assert.match(element('psDeductList').innerHTML,/테스트 공제/);
+  c.calcTax=()=>({deductions:[],totalDeduct:0});
+  c.calcPayTotal();
+  assert.equal(element('psDeductTotal').textContent,'₩0');
+  assert.equal(element('psDeductList').innerHTML,'');
+  assert.equal(element('psGross').textContent,element('psTotal').textContent);
+});
+
 function environment(employee={...emp},saved=null){
   const fields={},requests=[],writes=[];
   const buttons=[{style:{}}];
