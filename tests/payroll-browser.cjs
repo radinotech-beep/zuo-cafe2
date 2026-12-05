@@ -340,7 +340,7 @@ const fixtures={
     await page.evaluate(async()=>{await openPayslip('target',{period:'2026-11'});});
     assert.equal(await page.locator('#psBase').innerText(),'₩195,000');
     assert.equal(await page.locator('#psWeekCnt').innerText(),'0');
-    assert.match(await page.locator('#psHolidayNotes').innerText(),/결근\(26\.11\.03\)/);
+    assert.doesNotMatch(await page.locator('#psHolidayNotes').innerText(),/결근\(26\.11\.03\)/);
     assert.match(await page.locator('#psAbsenceList').innerText(),/11\/3.*병가 \/ 연락두절 확인/);
     assert.match(await page.locator('#psHolidayNotes').innerText(),/11\/8 주 결근으로 1주 제외/);
     page.once('dialog',dialog=>dialog.accept());

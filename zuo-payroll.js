@@ -67,13 +67,15 @@
     return {rate,count};
   }
 
+  function detailNote(week){
+    const hours=Math.floor(week.minutes/60),minutes=week.minutes%60;
+    const reason=week.absentDates?.length?`결근(${week.absentDates.map(date=>date.slice(2).replaceAll('-','.')).join(', ')})으로`:'주 15시간 미만으로';
+    return `${week.start.slice(2).replaceAll('-','.')}~${week.end.slice(2).replaceAll('-','.')} ${hours}시간 ${minutes}분: ${reason} 주휴 1회 제외`;
+  }
+
   function notes(assessment,count){
     if(!(assessment.rate>0))return ['직원 주휴단가 미등록(0원/공란): 주휴수당 미적용'];
-    const result=assessment.excluded.map(week=>{
-      const hours=Math.floor(week.minutes/60),minutes=week.minutes%60;
-      const reason=week.absentDates?.length?`결근(${week.absentDates.map(date=>date.slice(2).replaceAll('-','.')).join(', ')})으로`:'주 15시간 미만으로';
-      return `${week.start.slice(2).replaceAll('-','.')}~${week.end.slice(2).replaceAll('-','.')} ${hours}시간 ${minutes}분: ${reason} 주휴 1회 제외`;
-    });
+    const result=assessment.excluded.filter(week=>!week.absentDates?.length).map(detailNote);
     const absenceWeeks=assessment.excluded.filter(week=>week.absentDates?.length);
     if(absenceWeeks.length)result.unshift(`주휴 ${assessment.candidateCount}주 → ${assessment.eligibleCount}주 (${absenceWeeks.map(week=>`${shortDate(week.end)} 주 결근으로 1주 제외`).join(', ')})`);
     if(count<assessment.eligibleCount)result.push(`주휴 지급 횟수 관리자 조정: ${assessment.eligibleCount}회 중 ${count}회 지급`);
@@ -84,6 +86,14 @@
     return {holidayRuleVersion:RULE_VERSION,holidayWeekBasis:assessment.basis,
       holidayEligibleCount:assessment.eligibleCount,holidayExclusions:assessment.excluded,
       holidayNotes:notes(assessment,count),payrollAbsences:assessment.absences||[]};
+  }
+
+  function displayNotes(saved,assessment,count){
+    if(!saved?.confirmed||!saved.holidayNotes)return notes(assessment,count);
+    const savedNotes=saved.holidayNotes;
+    if(!savedNotes.some(line=>line.startsWith('주휴 ')&&line.includes('주 결근으로 1주 제외')))return savedNotes;
+    const duplicates=new Set(assessment.excluded.filter(week=>week.absentDates?.length).map(detailNote));
+    return savedNotes.filter(line=>!duplicates.has(line));
   }
 
   function shortDate(date){return `${Number(date.slice(5,7))}/${Number(date.slice(8,10))}`;}
@@ -119,7 +129,7 @@
     return calculate(emp,period,currentDays,previousDays);
   }
 
-  const api={calculate,values,notes,metadata,load,absenceText,displayAssessment,snapshot};
+  const api={calculate,values,notes,metadata,load,absenceText,displayAssessment,snapshot,displayNotes};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   root.ZuoPayroll=api;
 })(typeof window!=='undefined'?window:globalThis);

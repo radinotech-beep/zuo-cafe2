@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#1D9E75">
-<meta name="zuo-version" content="2026.12.05.3">
+<meta name="zuo-version" content="2026.12.05.4">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ZUO">
@@ -1067,7 +1067,7 @@ input:focus{border-color:var(--green)}
 
       <!-- 카드 푸터 -->
       <div style="padding:10px 18px;background:#fafafa;border-top:1px solid var(--bd);display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;align-items:center">
-        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.05.3</div>
+        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.05.4</div>
         <div style="font-size:10px;color:var(--t3)" id="psIssuedAt"></div>
       </div>
     </div>
@@ -3577,7 +3577,7 @@ function calcPayTotal(){
   document.getElementById('psHoliRate').textContent='₩'+psHoliRateVal.toLocaleString();
   if(psHolidayAssessment){
     const notes=document.getElementById('psHolidayNotes');
-    notes.textContent=(psSavedPayslip?.confirmed&&psSavedPayslip.holidayNotes?psSavedPayslip.holidayNotes:ZuoPayroll.notes(psHolidayAssessment,psWeekCntVal)).join('\n');
+    notes.textContent=ZuoPayroll.displayNotes(psSavedPayslip,psHolidayAssessment,psWeekCntVal).join('\n');
     notes.style.display=notes.textContent?'block':'none';
     const absences=document.getElementById('psAbsenceList');
     const text=ZuoPayroll.absenceText(psHolidayAssessment);
@@ -5073,9 +5073,9 @@ window.addEventListener('resize',()=>{
 loadCafes();
 </script>
 
-<script src="zuo-payroll.js?v=2026.12.05.3"></script>
-<script src="zuo-fixes.js?v=2026.12.05.3"></script>
-<script src="zuo-version.js?v=2026.12.05.3"></script>
+<script src="zuo-payroll.js?v=2026.12.05.4"></script>
+<script src="zuo-fixes.js?v=2026.12.05.4"></script>
+<script src="zuo-version.js?v=2026.12.05.4"></script>
 </body>
 </html>
 

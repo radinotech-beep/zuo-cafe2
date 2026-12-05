@@ -72,7 +72,8 @@ test('an absence disqualifies its week even when other days still total at least
   assert.equal(excluded.minutes,1200);
   assert.equal(excluded.reason,'결근');
   assert.deepEqual(excluded.absentDates,['2026-10-06']);
-  assert.ok(payroll.notes(result,0).some(note=>note.includes('26.10.06')&&note.includes('결근')&&note.includes('주휴 1회 제외')));
+  assert.ok(payroll.notes(result,0).some(note=>note.includes('10/11 주 결근으로 1주 제외')));
+  assert.match(payroll.absenceText(result),/10\/6/);
 });
 
 test('multiple absences in one week deduct only that week, including month/year boundaries',()=>{
@@ -96,6 +97,21 @@ test('clearing absence restores an automatic allowance while deliberate manual z
   assert.equal(payroll.values(emp,manual,after).count,0);
   const noteOnly=payroll.calculate(emp,'2026-10',{5:minutes(900),6:{workMin:0,note:'결근 여부 확인'}});
   assert.equal(noteOnly.eligibleCount,1);
+});
+
+test('absence detail is not repeated below its summary, including existing confirmed notes',()=>{
+  const assessment=payroll.calculate(emp,'2026-11',{2:minutes(1100),6:{absent:true,note:'병가'}});
+  const summary=payroll.notes(assessment,0).filter(line=>line.includes('결근'));
+  assert.equal(summary.length,1);
+  assert.match(summary[0],/11\/8 주 결근으로 1주 제외/);
+  const detail='26.11.02~26.11.08 18시간 20분: 결근(26.11.06)으로 주휴 1회 제외';
+  const saved={confirmed:true,holidayNotes:[summary[0],detail,'별도 관리자 주석']};
+  const before=JSON.stringify(saved);
+  assert.deepEqual(payroll.displayNotes(saved,assessment,0),[summary[0],'별도 관리자 주석']);
+  assert.equal(JSON.stringify(saved),before);
+  assert.equal(payroll.absenceText(assessment),'11/6 (병가)');
+  assert.ok(payroll.notes(assessment,0).some(line=>line.includes('15시간 미만')));
+  assert.deepEqual(payroll.displayNotes({confirmed:true,holidayNotes:[detail]},assessment,0),[detail]);
 });
 
 function environment(employee={...emp},saved=null){
