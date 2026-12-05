@@ -52,7 +52,7 @@ test('zero, null, blank, missing and negative configured rates suppress even sav
 test('saved zero/manual reductions persist and excess saved counts cannot restore excluded weeks',()=>{
   const result=payroll.calculate(emp,'2026-10',current,previous);
   assert.deepEqual(payroll.values(emp,null,result),{rate:1000,count:2});
-  assert.equal(payroll.values(emp,{weekCntVal:4,confirmed:true},result).count,2);
+  assert.equal(payroll.values(emp,{weekCntVal:4,confirmed:false},result).count,2);
   assert.equal(payroll.values(emp,{weekCntVal:0},result).count,0);
   assert.equal(payroll.values(emp,{weekCntVal:1},result).count,1);
   assert.ok(payroll.notes(result,1).some(note=>note.includes('관리자 조정')));
@@ -63,6 +63,39 @@ test('invalid or missing work-minute values cannot create eligible weeks',()=>{
   assert.equal(payroll.calculate(emp,'2026-10',{5:{workMin:0,hours:20}}).eligibleCount,0);
   assert.equal(payroll.calculate(emp,'2026-10',{5:{workMin:-900},6:{hours:Infinity}}).eligibleCount,0);
   assert.throws(()=>payroll.calculate(emp,'2026-13',{}));
+});
+
+test('an absence disqualifies its week even when other days still total at least fifteen hours',()=>{
+  const result=payroll.calculate(emp,'2026-10',{5:minutes(1200),6:{absent:true,workMin:600,hours:10}});
+  assert.equal(result.eligibleCount,0);
+  const excluded=result.excluded.find(week=>week.end==='2026-10-11');
+  assert.equal(excluded.minutes,1200);
+  assert.equal(excluded.reason,'결근');
+  assert.deepEqual(excluded.absentDates,['2026-10-06']);
+  assert.ok(payroll.notes(result,0).some(note=>note.includes('26.10.06')&&note.includes('결근')&&note.includes('주휴 1회 제외')));
+});
+
+test('multiple absences in one week deduct only that week, including month/year boundaries',()=>{
+  const result=payroll.calculate(emp,'2026-10',{1:minutes(900),2:{absent:true},3:{absent:true},5:minutes(900)});
+  assert.equal(result.eligibleCount,1);
+  assert.equal(result.excluded.filter(week=>week.reason==='결근').length,1);
+  assert.equal(result.excluded.find(week=>week.reason==='결근').absentDates.length,2);
+  const january=payroll.calculate(emp,'2027-01',{1:minutes(900)},{29:{absent:true}});
+  assert.equal(january.eligibleCount,0);
+  assert.deepEqual(january.excluded[0].absentDates,['2026-12-29']);
+});
+
+test('clearing absence restores an automatic allowance while deliberate manual zero stays zero',()=>{
+  const days={5:minutes(900),6:{absent:true}};
+  const before=payroll.calculate(emp,'2026-10',days);
+  const saved={holiRateVal:1000,weekCntVal:before.eligibleCount,...payroll.metadata(before,before.eligibleCount)};
+  days[6]={absent:false,workMin:60};
+  const after=payroll.calculate(emp,'2026-10',days);
+  assert.equal(payroll.values(emp,saved,after).count,1);
+  const manual={holiRateVal:1000,weekCntVal:0,...payroll.metadata(after,0)};
+  assert.equal(payroll.values(emp,manual,after).count,0);
+  const noteOnly=payroll.calculate(emp,'2026-10',{5:minutes(900),6:{workMin:0,note:'결근 여부 확인'}});
+  assert.equal(noteOnly.eligibleCount,1);
 });
 
 function environment(employee={...emp},saved=null){
@@ -76,7 +109,7 @@ function environment(employee={...emp},saved=null){
   if(saved)records.payslips.push({id:'slip',cafeId:'cafe',empId:employee.id,period:'2026-10',bonus:500,bonusMemo:'Bonus',etc:200,etcMemo:'Other',...saved});
   let sequence=0,fail=false,getHook=null;
   const context={console,payY:2026,payM:9,payTableY:2026,payTableM:9,employees:[employee],currentCafe:{id:'cafe',name:'Test'},
-    psCurrentEmp:null,psHolidayAssessment:null,psHoliRateVal:0,psWeekCntVal:0,loadedPayslip52:saved,
+    psCurrentEmp:null,psSavedPayslip:null,psWorkHours:0,psHolidayAssessment:null,psHoliRateVal:0,psWeekCntVal:0,loadedPayslip52:saved,
     psPeriodContext:null,psLoadSequence:0,psIsLoading:false,
     currentWorkerEmp:null,isAdminMode:true,isWorkerViewMode:false,
     document:{getElementById:element,querySelectorAll:()=>buttons,querySelector:()=>null},
@@ -128,6 +161,210 @@ function environment(employee={...emp},saved=null){
   vm.runInContext(part(fixes,'  async function confirmPayFromCard54(','  function installPayCardConfirm54('),context);
   return {context,element,buttons,requests,records,writes,setFailure:value=>{fail=value;},setGetHook:value=>{getHook=value;}};
 }
+
+test('absence deductions use Sunday payroll month at November/December and December/January boundaries',()=>{
+  const november=payroll.calculate(emp,'2026-11',{30:{absent:true,note:'병가'}});
+  assert.equal(november.excluded.filter(w=>w.reason==='결근').length,0);
+  const december=payroll.calculate(emp,'2026-12',{1:minutes(900)},{30:{absent:true,note:'병가'}});
+  assert.equal(december.excluded.find(w=>w.reason==='결근').end,'2026-12-06');
+  assert.match(payroll.notes(december,0).join('\n'),/12\/6 주 결근으로 1주 제외/);
+  assert.equal(payroll.absenceText(december),'11/30 (병가)');
+  const january=payroll.calculate(emp,'2027-01',{1:minutes(900)},{29:{absent:true,note:'개인 사정'}});
+  assert.equal(january.excluded.find(w=>w.reason==='결근').end,'2027-01-03');
+  assert.equal(payroll.absenceText(january),'12/29 (개인 사정)');
+});
+
+test('manual count is capped by eligibility, never reduced by absence a second time',()=>{
+  const days={1:minutes(900),7:minutes(900),14:minutes(900),21:minutes(900)};
+  const before=payroll.calculate(emp,'2026-12',days);
+  const manual={holiRateVal:2000,empHolidayRateSnapshot:1000,weekCntVal:3,...payroll.metadata(before,3)};
+  const after=payroll.calculate(emp,'2026-12',days,{30:{absent:true}});
+  assert.equal(before.eligibleCount,4);assert.equal(after.eligibleCount,3);
+  assert.deepEqual(payroll.values(emp,manual,after),{rate:2000,count:3});
+  assert.equal(payroll.values(emp,{...manual,weekCntVal:0},after).count,0);
+  const changed={...emp,holidayRate:3000};
+  assert.equal(payroll.values(changed,manual,payroll.calculate(changed,'2026-12',days,{30:{absent:true}})).rate,3000);
+});
+
+test('three five-hour shifts minus one absent day lose ten-hour-week allowance only once',()=>{
+  const employee={...emp,holidayRate:30960};
+  const full=payroll.calculate(employee,'2026-12',{7:minutes(300),8:minutes(300),9:minutes(300)});
+  const missed=payroll.calculate(employee,'2026-12',{7:minutes(300),8:{absent:true},9:minutes(300)});
+  const tax=()=>({deductions:[],totalDeduct:0});
+  assert.equal(payroll.snapshot(employee,15,payroll.values(employee,null,full),full,0,0,tax).net,185760);
+  assert.equal(payroll.snapshot(employee,10,payroll.values(employee,null,missed),missed,0,0,tax).net,103200);
+  assert.equal(missed.excluded.filter(w=>w.end==='2026-12-13').length,1);
+});
+
+test('a month with no absences and all eligible weeks adds no absence or exclusion lines',()=>{
+  const assessment=payroll.calculate(emp,'2026-12',{1:minutes(900),7:minutes(900),14:minutes(900),21:minutes(900)});
+  assert.equal(payroll.absenceText(assessment),'');
+  assert.deepEqual(payroll.notes(assessment,4),[]);
+});
+
+test('confirmed snapshot keeps amounts and annotations after previous-month absence and employee changes',async()=>{
+  const {context:c,records,element}=environment();
+  await c.confirmPayFromCard54(emp.id,'2026-10');
+  const stored=JSON.stringify(records.payslips[0]);
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  const originalNotes=element('psHolidayNotes').textContent;
+  const originalTotal=element('psTotal').textContent;
+  records.workHours.push({id:'late-absence',cafeId:'cafe',empId:emp.id,period:'2026-09',day:30,absent:true,note:'나중에 등록'});
+  c.employees[0].holidayRate=0;c.employees[0].rate=99999;c.employees[0].empType='프리랜서';
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  assert.equal(c.psWeekCntVal,2);
+  assert.equal(element('psHolidayNotes').textContent,originalNotes);
+  assert.equal(element('psAbsenceList').textContent,'');
+  assert.equal(element('psTotal').textContent,originalTotal);
+  assert.equal((await c.calcEmpPay(c.employees[0],'2026-10')).holi,2000);
+  assert.equal(JSON.stringify(records.payslips[0]),stored);
+  c.setPayslipReadOnly52(false);
+  assert.equal(element('psBonus').disabled,true);
+  await c.confirmPayFromCard54(emp.id,'2026-10');
+  c.employees[0].holidayRate=1000;
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  assert.equal(c.psWeekCntVal,1);
+  assert.match(element('psAbsenceList').textContent,/9\/30.*나중에 등록/);
+});
+
+test('confirmed absence memos stay identical in administrator and employee views until release',async()=>{
+  const {context:c,records,element}=environment();
+  records.workHours.push({id:'absence',cafeId:'cafe',empId:emp.id,period:'2026-10',day:13,absent:true,note:'병가 <메모>'});
+  await c.confirmPayFromCard54(emp.id,'2026-10');
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  const absence=element('psAbsenceList').textContent;
+  const reason=element('psHolidayNotes').textContent;
+  assert.match(absence,/10\/13 \(병가 <메모>\)/);
+  records.workHours.find(row=>row.id==='absence').note='나중에 수정';
+  c.isWorkerViewMode=true;
+  await c.openPayslip(emp.id,{period:'2026-10',workerView:true});
+  assert.equal(element('psAbsenceList').textContent,absence);
+  assert.equal(element('psHolidayNotes').textContent,reason);
+});
+
+test('confirmation snapshot uses exact work minutes instead of rounded displayed hours',async()=>{
+  const {context:c,records,element}=environment();
+  records.workHours=[{id:'fractional',cafeId:'cafe',empId:emp.id,period:'2026-10',day:5,workMin:260}];
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  const base=element('psBase').textContent;
+  const data=c.getPayslipSaveData();
+  assert.equal(data.payrollSnapshot.base,44720);
+  assert.equal(data.payrollSnapshot.h,260/60);
+  await c.confirmPayslip52();
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  assert.equal(element('psBase').textContent,base);
+});
+
+test('legacy confirmed payslips use saved holiday counts and notes, not newly discovered boundary absences',async()=>{
+  const {context:c,records,element}=environment({...emp},{confirmed:true,holiRateVal:1000,weekCntVal:4,holidayNotes:['기존 확정 주석']});
+  records.workHours.push({id:'boundary',cafeId:'cafe',empId:emp.id,period:'2026-09',day:30,absent:true,note:'새 결근'});
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  assert.equal(c.psWeekCntVal,4);
+  assert.equal(element('psHolidayNotes').textContent,'기존 확정 주석');
+  assert.equal(element('psAbsenceList').textContent,'');
+  assert.equal((await c.calcEmpPay(emp,'2026-10')).holi,4000);
+});
+
+function workEnvironment(saved=null){
+  const env=environment({...emp},saved);
+  const c=env.context;
+  Object.assign(c,{currentWorkerEmp:{...emp},wkY:2026,wkM:9,wkSelDay:14,wkAbsent:false,wkIsSaving:false,wkIsConfirmed:false,
+    wkStartTime:'09:30',wkEndTime:'14:00',wkBreakMin:0,wkHours:4.5,lastSavedHours:4.5,
+    lastSavedWorkPreset:{startTime:'09:30',endTime:'14:00',breakMin:0}});
+  env.element('wkCalcMain').closest=()=>({classList:{toggle:()=>{}}});
+  c.loadWorkHours=async()=>{};c.loadConfirmStatus=async()=>{};
+  vm.runInContext(part(html,'function getTimeMinutes(','function changeWorkMonth('),c);
+  vm.runInContext(part(html,'function getWkSaveData(','let wkIsConfirmed='),c);
+  return env;
+}
+
+test('absence saves zero hours and unchanged note, then normal editing explicitly clears absence',async()=>{
+  const {context:c,element,records}=workEnvironment();
+  c.wkAbsent=true;
+  element('wkNote').value='  병가 / 연락두절 확인  ';
+  assert.equal(await c.persistWkHours(),true);
+  let row=records.workHours.find(row=>row.day===14);
+  assert.equal(row.absent,true);assert.equal(row.workMin,0);assert.equal(row.hours,0);
+  assert.equal(row.startTime,'');assert.equal(row.endTime,'');assert.equal(row.breakMin,0);
+  assert.equal(row.note,'  병가 / 연락두절 확인  ');
+  assert.equal(c.lastSavedHours,4.5);
+  c.wkSelDay=14;c.wkAbsent=false;
+  assert.equal(await c.persistWkHours(),true);
+  row=records.workHours.find(row=>row.day===14);
+  assert.equal(row.absent,false);assert.equal(row.workMin,270);assert.equal(row.hours,4.5);
+});
+
+test('memo-only records require no times and do not falsely mark absence',async()=>{
+  const {context:c,element,records}=workEnvironment();
+  c.wkStartTime='';c.wkEndTime='';c.wkBreakMin=30;
+  element('wkNote').value='근무 일정 확인';
+  assert.equal(await c.persistWkHours(),true);
+  const row=records.workHours.find(row=>row.day===14);
+  assert.equal(row.absent,false);assert.equal(row.hours,0);assert.equal(row.breakMin,0);
+  assert.equal(row.note,'근무 일정 확인');
+});
+
+test('empty memo-only and partial-time submissions are rejected without writes',async()=>{
+  const {context:c,element,writes}=workEnvironment();
+  c.wkStartTime='';c.wkEndTime='';element('wkNote').value='  ';
+  assert.equal(await c.persistWkHours(),false);
+  element('wkNote').value='메모';c.wkEndTime='14:00';
+  assert.equal(await c.persistWkHours(),false);
+  assert.equal(writes.length,0);
+});
+
+test('confirmed payroll blocks worker and administrator absence saves until released',async()=>{
+  for(const administrator of [false,true]){
+    const {context:c,element,records,writes}=workEnvironment({confirmed:true});
+    c.isAdminMode=administrator;c.wkAbsent=true;element('wkNote').value='병가';
+    assert.equal(await c.persistWkHours(),false);
+    assert.equal(writes.length,0);
+    assert.equal(element('wkAbsentToggle').disabled,true);
+    records.payslips[0].confirmed=false;c.wkIsConfirmed=false;
+    assert.equal(await c.persistWkHours(),true);
+    assert.equal(records.workHours.find(row=>row.day===14).absent,true);
+  }
+});
+
+test('absence normalizes legacy/corrupted hours to zero without changing ordinary legacy records',()=>{
+  const {context:c}=workEnvironment();
+  const snap={forEach:fn=>[
+    {id:'ordinary',data:()=>({day:1,hours:4.5,note:'정상'})},
+    {id:'absent',data:()=>({day:2,absent:true,hours:8,workMin:480,note:'결근'})}
+  ].forEach(fn)};
+  const days=c.getWorkDaysFromSnapshot(snap);
+  assert.equal(days[1].absent,false);assert.equal(days[2].absent,true);
+  assert.equal(c.getWorkMinutes(days[1]),270);assert.equal(c.getWorkMinutes(days[2]),0);
+  assert.equal(c.sumWorkDays(days),4.5);
+});
+
+test('absence deducts holiday while leaving other weekly hours and payroll base accurate',async()=>{
+  const {context:c,element,records}=workEnvironment();
+  const before=await c.calcEmpPay(emp,'2026-10');
+  c.wkAbsent=true;element('wkNote').value='결근';
+  await c.persistWkHours();
+  const after=await c.calcEmpPay(emp,'2026-10');
+  assert.equal(after.h,before.h);assert.equal(after.base,before.base);
+  assert.equal(before.holi-after.holi,1000);
+  assert.equal(records.workHours.find(row=>row.day===14).hours,0);
+});
+
+test('absence and memo-only entries do not inflate working-person headcount',()=>{
+  const {context:c}=workEnvironment();
+  c.laborStatusData={1:[{empId:'absent',absent:true,workMin:480}],2:[{empId:'working',workMin:480},{empId:'memo',workMin:0,note:'비고'}]};
+  vm.runInContext(part(html,'function calcLaborHeadcountStats(','function renderLaborHeadcountStats('),c);
+  const stats=c.calcLaborHeadcountStats();
+  assert.equal(stats.avg,1);assert.equal(stats.workDays,1);
+});
+
+test('a failed absence save does not replace an existing normal record',async()=>{
+  const {context:c,element,records,setFailure}=workEnvironment();
+  c.wkSelDay=12;c.wkAbsent=true;element('wkNote').value='병가';
+  const before=JSON.stringify(records.workHours);
+  c.console={error:()=>{}};setFailure(true);
+  assert.equal(await c.persistWkHours(),false);
+  assert.equal(JSON.stringify(records.workHours),before);
+});
 
 test('payslip, list totals and direct-confirm data agree and carry exclusion notes',async()=>{
   const {context:c,element,requests}=environment();

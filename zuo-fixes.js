@@ -171,22 +171,7 @@
   function patchWorkHourSave(){
     if(typeof db==='undefined')return false;
     window.saveWkHours=async function(){
-      if(!wkSelDay)return;
-      const period=`${wkY}-${String(wkM+1).padStart(2,'0')}`;
-      if(await isPayrollConfirmed(currentWorkerEmp.id,period)){showToast('급여 확정을 해제한 후 수정해주세요');return;}
-      updateWkTimeUi();
-      const note=document.getElementById('wkNote').value.trim();
-      const workMin=calcCurrentWorkMin();
-      const data={empId:currentWorkerEmp.id,cafeId:currentCafe.id,period,day:wkSelDay,startTime:wkStartTime,endTime:wkEndTime,breakMin:wkBreakMin,workMin,hours:workMin/60,note,updatedAt:Date.now()};
-      const existing=await db.collection('workHours').where('empId','==',currentWorkerEmp.id).where('period','==',period).where('day','==',wkSelDay).get();
-      if(!existing.empty){await Promise.all(existing.docs.map(doc=>db.collection('workHours').doc(doc.id).update(data)));}
-      else{await db.collection('workHours').add(data);}
-      lastSavedHours=workMin/60;
-      lastSavedWorkPreset={startTime:wkStartTime,endTime:wkEndTime,breakMin:wkBreakMin};
-      wkSelDay=null;
-      document.getElementById('wkPanel').style.display='none';
-      loadWorkHours();
-      showToast(existing.empty?'✅ 저장됐어요!':'✅ 수정됐어요!');
+      return persistWkHours();
     };
     return true;
   }
@@ -1025,22 +1010,22 @@
     const btn=document.getElementById('psConfirmBtn');
     if(!btn)return;
     btn.disabled=!!window.isWorkerViewMode;
-    const changed=confirmed&&!window.isWorkerViewMode&&loadedPayslip52&&hasPayslipEdits(loadedPayslip52,getPayslipSaveData());
-    btn.textContent=confirmed?(changed?'변경사항 확정':'확정 해제'):'✅ 급여 확정';
+    btn.textContent=confirmed?'확정 해제':'✅ 급여 확정';
     btn.style.background=confirmed?'#6B7280':'#1D9E75';
     btn.style.cursor='pointer';
     btn.style.display=window.isWorkerViewMode?'none':'flex';
   }
 
   function setPayslipReadOnly52(readOnly){
+    const locked=!!readOnly||!!psSavedPayslip?.confirmed;
     const holidayDisabled=!(Number(psCurrentEmp?.holidayRate)>0);
     ['psHoliRateInput','psBonus','psBonusMemo','psEtc','psEtcMemo'].forEach(id=>{
       const el=document.getElementById(id);
-      const disabled=!!readOnly||(id==='psHoliRateInput'&&holidayDisabled);
+      const disabled=locked||(id==='psHoliRateInput'&&holidayDisabled);
       if(el){el.disabled=disabled;el.readOnly=disabled;el.style.background=disabled?'#f3f4f6':'';}
     });
     document.querySelectorAll('#scPayslip .hc-btn-sm').forEach(btn=>{
-      const disabled=!!readOnly||holidayDisabled;
+      const disabled=locked||holidayDisabled;
       btn.disabled=disabled;
       btn.style.opacity=disabled?'0.45':'';
       btn.style.pointerEvents=disabled?'none':'';
@@ -1048,9 +1033,9 @@
     const saveBtn=document.getElementById('psSaveBtn');
     const confirmBtn=document.getElementById('psConfirmBtn');
     const badge=document.getElementById('psReadOnlyBadge');
-    if(saveBtn)saveBtn.style.display=readOnly?'none':'';
+    if(saveBtn)saveBtn.style.display=locked?'none':'';
     if(confirmBtn)confirmBtn.style.display=readOnly?'none':'flex';
-    if(badge)badge.style.display=readOnly?'block':'none';
+    if(badge)badge.style.display=locked?'block':'none';
     const back=document.querySelector('#psHdrBar .back-btn');
     if(back)back.setAttribute('onclick',readOnly?"showScreen('scSvcWorker')":"showScreen('scPayManage')");
   }
@@ -1072,15 +1057,17 @@
     const currentData=getPayslipSaveData();
     const found=await findPayslipDoc52(empId,period);
     if(psPeriodContext!==context||currentCafe?.id!==context.cafeId||window.isWorkerViewMode)return;
-    const changed=!!found?.data?.confirmed&&hasPayslipEdits(found.data,currentData);
-    const confirmed=!found?.data?.confirmed||changed;
+    const confirmed=!found?.data?.confirmed;
     const label=`${context.year}년 ${context.month+1}월`;
-    if(!confirm(changed?`${label} 수정한 급여 금액과 주휴 횟수로 다시 확정할까요?`:confirmed?`${label} 급여명세서와 근무현황을 함께 확정할까요?`:`${label} 확정을 해제하면 직원이 명세서를 열람할 수 없고 근무현황을 수정할 수 있어요. 해제할까요?`))return;
+    if(!confirm(confirmed?`${label} 급여명세서와 근무현황을 함께 확정할까요?`:`${label} 확정을 해제하면 직원이 명세서를 열람할 수 없고 근무현황을 수정할 수 있어요. 해제할까요?`))return;
     const data=confirmed?currentData:null;
     if(!await setPayrollConfirmation(empId,period,confirmed,data))return;
     if(psPeriodContext!==context)return;
-    loadedPayslip52={...found?.data,...data,confirmed};
+    const refreshed=await loadPayslipView(empId,{period});
+    if(!refreshed)return;
+    loadedPayslip52=psSavedPayslip;
     setConfirmState52(confirmed);
+    setPayslipReadOnly52(!!window.isWorkerViewMode);
     if(typeof renderPayEmpList==='function')renderPayEmpList();
     showToast(confirmed?'급여명세서와 근무현황을 확정했어요':'급여명세서와 근무현황 확정을 해제했어요');
   }
@@ -1371,6 +1358,7 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
     const work=await db.collection('workConfirm').where('cafeId','==',cafeId).where('empId','==',empId).where('period','==',period).get();
     if(currentCafe?.id!==cafeId)return false;
     if(slips.empty&&!newPayslip){showToast('명세서를 먼저 저장해주세요');return false;}
+    if(confirmed&&slips.docs.some(doc=>doc.data().confirmed===true)){showToast('확정을 해제한 뒤 수정해주세요');return false;}
     const batch=db.batch();
     const state={confirmed,confirmedAt:confirmed?firebase.firestore.FieldValue.serverTimestamp():null,updatedAt:Date.now()};
     if(slips.empty){
@@ -1417,6 +1405,7 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
       empHolidayRateSnapshot:emp.holidayRate==null?null:(Number(emp.holidayRate)||0),
       weekCntVal:holiday.count,
       ...ZuoPayroll.metadata(assessment,holiday.count),
+      payrollSnapshot:ZuoPayroll.snapshot(emp,sumWorkDays(workDays),holiday,assessment,Number(saved?.bonus)||0,Number(saved?.etc)||0,calcTax),
       bonus:saved?.bonus||0,
       bonusMemo:saved?.bonusMemo||'',
       etc:saved?.etc||0,
