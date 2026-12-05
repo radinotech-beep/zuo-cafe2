@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#1D9E75">
-<meta name="zuo-version" content="2026.11.05.4">
+<meta name="zuo-version" content="2026.12.05.1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ZUO">
@@ -1048,7 +1048,7 @@ input:focus{border-color:var(--green)}
 
       <!-- 카드 푸터 -->
       <div style="padding:10px 18px;background:#fafafa;border-top:1px solid var(--bd);display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;align-items:center">
-        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.11.05.4</div>
+        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.05.1</div>
         <div style="font-size:10px;color:var(--t3)" id="psIssuedAt"></div>
       </div>
     </div>
@@ -1729,6 +1729,7 @@ let employees=[],empUnsubscribe=null;
 let workData={},wkY=new Date().getFullYear(),wkM=new Date().getMonth(),wkSelDay=null,wkHours=4.5,lastSavedHours=undefined,lastSavedWorkPreset=null,wkStartTime='09:30',wkEndTime='14:20',wkBreakMin=0,wkPickingTime=null;
 let currentWorkerEmp=null,workerAuthPurpose='time',masterMenuDest='emp';
 let payY=new Date().getFullYear(),payM=new Date().getMonth();
+let payTableY=payY,payTableM=payM,payListRenderSequence=0,payTableRenderSequence=0;
 let psHoliRateVal=41280,psWeekCntVal=4;
 
 const colorMap={
@@ -2731,10 +2732,12 @@ function checkWorkerPw(){
     document.getElementById('workerPwError').style.display='block';
   }
 }
-function enterWorkerInput(returnScreen='scLabor'){
+function enterWorkerInput(returnScreen='scLabor',selectedMonth=null){
   if(!hasWorkerSession()){workerAuthPurpose='time';enterWorkerMenu('time');return;}
   workerInputReturnScreen=returnScreen;
-  workData={};wkY=new Date().getFullYear();wkM=new Date().getMonth();wkSelDay=null;
+  const now=new Date();
+  const month=selectedMonth||payrollMonth(now.getFullYear(),now.getMonth());
+  workData={};wkY=month.year;wkM=month.month;wkSelDay=null;
   lastSavedHours=undefined;lastSavedWorkPreset=null;
   document.getElementById('workerInputName').textContent=currentWorkerEmp.name;
   document.getElementById('workerInputHdr').style.background=getComputedStyle(document.documentElement).getPropertyValue('--green').trim()||'#1D9E75';
@@ -2746,7 +2749,9 @@ function enterWorkerInput(returnScreen='scLabor'){
 
 function loadWorkHours(){
   const period=`${wkY}-${String(wkM+1).padStart(2,'0')}`;
-  db.collection('workHours').where('empId','==',currentWorkerEmp.id).where('period','==',period).get().then(snap=>{
+  const empId=currentWorkerEmp.id;
+  db.collection('workHours').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get().then(snap=>{
+    if(currentWorkerEmp?.id!==empId||period!==`${wkY}-${String(wkM+1).padStart(2,'0')}`)return;
     workData=getWorkDaysFromSnapshot(snap);
     renderWkGrid();
   });
@@ -2958,7 +2963,9 @@ else{await db.collection('workHours').add(data);}
 let wkIsConfirmed=false;
 async function loadConfirmStatus(){
   const period=`${wkY}-${String(wkM+1).padStart(2,'0')}`;
-  const snap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',currentWorkerEmp.id).where('period','==',period).get();
+  const empId=currentWorkerEmp.id;
+  const snap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
+  if(currentWorkerEmp?.id!==empId||period!==`${wkY}-${String(wkM+1).padStart(2,'0')}`)return;
   wkIsConfirmed=snap.docs.some(doc=>doc.data().confirmed===true);
   const banner=document.getElementById('wkConfirmedBanner');
   const confirmArea=document.getElementById('wkConfirmArea');
@@ -3305,8 +3312,39 @@ async function saveEmp(){
 }
 
 // 급여 관리
-function updatePayMonthLabels(){const lbl=`${payY}년 ${MONTHS[payM]}`;['payManagePeriod','payMonthTitle','payTablePeriod','payTableMonth'].forEach(id=>{const el=document.getElementById(id);if(el)el.textContent=lbl;});}
-function changePayMonth(dir){payM+=dir;if(payM>11){payM=0;payY++;}if(payM<0){payM=11;payY--;}updatePayMonthLabels();renderPayEmpList();if(document.getElementById('scPayTable').classList.contains('active'))renderPayTable();}
+function payrollMonth(year,month){
+  if(!Number.isInteger(year)||!Number.isInteger(month)||month<0||month>11)throw new Error('Invalid payroll month');
+  return Object.freeze({year,month,period:`${year}-${String(month+1).padStart(2,'0')}`});
+}
+function payrollMonthFromPeriod(period){
+  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))throw new Error('Invalid payroll period');
+  const [year,month]=period.split('-').map(Number);
+  return payrollMonth(year,month-1);
+}
+function getPayManageMonth(){return payrollMonth(payY,payM);}
+function getPayTableMonth(){return payrollMonth(payTableY,payTableM);}
+function getPayslipMonth(){
+  if(psIsLoading||!psPeriodContext||psPeriodContext.empId!==psCurrentEmp?.id||psPeriodContext.cafeId!==currentCafe?.id)throw new Error('Payslip is not ready');
+  return psPeriodContext;
+}
+function openPayEmployeePayslip(empId,period=getPayManageMonth().period){
+  if(period!==getPayManageMonth().period){showToast('선택한 월이 바뀌었어요. 다시 선택해주세요');return;}
+  return openPayslip(empId,{period});
+}
+function updatePayMonthLabels(){
+  for(const [ids,month] of [[['payManagePeriod','payMonthTitle'],getPayManageMonth()],[['payTablePeriod','payTableMonth'],getPayTableMonth()]]){
+    for(const id of ids){const el=document.getElementById(id);if(el)el.textContent=`${month.year}년 ${MONTHS[month.month]}`;}
+  }
+}
+function changePayMonth(dir){
+  const table=document.getElementById('scPayTable').classList.contains('active');
+  const selected=table?getPayTableMonth():getPayManageMonth();
+  const next=new Date(selected.year,selected.month+dir,1);
+  if(table){payTableY=next.getFullYear();payTableM=next.getMonth();}
+  else{payY=next.getFullYear();payM=next.getMonth();}
+  updatePayMonthLabels();
+  return table?renderPayTable():renderPayEmpList();
+}
 
 function renderPayEmpList(){
   updatePayMonthLabels();
@@ -3316,7 +3354,7 @@ function renderPayEmpList(){
   const tcolors=['var(--gd)','#3C3489','#72243E','#0C447C','var(--ad)'];
   w.className='pay-compact-grid';
   w.innerHTML=employees.filter(e=>!e.resigned).map((e,i)=>`
-    <div class="pay-compact-card" onclick="openPayslip('${e.id}')">
+    <div class="pay-compact-card" onclick="openPayEmployeePayslip('${e.id}')">
       <div class="emp-avatar" style="background:${colors[i%5]};color:${tcolors[i%5]}">${e.name.substring(0,2)}</div>
       <div style="flex:1"><div class="emp-nm">${e.name}</div><div class="emp-info">시급 ₩${(e.rate||0).toLocaleString()} · 주휴단가 ₩${(e.holidayRate||0).toLocaleString()}</div></div>
       <button class="pay-compact-action">명세서</button>
@@ -3325,20 +3363,30 @@ function renderPayEmpList(){
 
 let psCurrentEmp=null;
 let psHolidayAssessment=null;
-async function openPayslip(empId){
+let psPeriodContext=null,psLoadSequence=0,psIsLoading=false;
+async function openPayslip(empId,opts){return loadPayslipView(empId,opts);}
+async function loadPayslipView(empId,opts={}){
   const emp=employees.find(e=>e.id===empId);if(!emp)return;
-  psCurrentEmp=emp;
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const selected=opts.period?payrollMonthFromPeriod(opts.period):getPayManageMonth();
+  const context=Object.freeze({...selected,empId,cafeId:currentCafe.id});
+  const {period,cafeId}=context;
+  const request=++psLoadSequence;
+  psIsLoading=true;
+  try{
   // 근무시간 로드
-  const snap=await db.collection('workHours').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
+  const snap=await db.collection('workHours').where('cafeId','==',cafeId).where('empId','==',empId).where('period','==',period).get();
   const workDays=getWorkDaysFromSnapshot(snap);
   const total=sumWorkDays(workDays);
   const base=Math.round(total*(emp.rate||0));
-  psHolidayAssessment=await ZuoPayroll.load(emp,period,workDays);
-  psHoliRateVal=psHolidayAssessment.rate;
-  psWeekCntVal=psHolidayAssessment.eligibleCount;
+  const assessment=await ZuoPayroll.load(emp,period,workDays);
   // ★ 저장된 명세서 데이터 불러오기
-  const psSnap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
+  const psSnap=await db.collection('payslips').where('cafeId','==',cafeId).where('empId','==',empId).where('period','==',period).get();
+  if(request!==psLoadSequence||currentCafe?.id!==cafeId)return false;
+  psCurrentEmp=emp;
+  psPeriodContext=context;
+  psHolidayAssessment=assessment;
+  psHoliRateVal=assessment.rate;
+  psWeekCntVal=assessment.eligibleCount;
   let savedBonus=0,savedBonusMemo='',savedEtc=0,savedEtcMemo='';
   if(!psSnap.empty){
     const saved=psSnap.docs[0].data();
@@ -3355,7 +3403,7 @@ async function openPayslip(empId){
   const typeLabel={정규직:'정규직 (4대보험)',프리랜서:'프리랜서 (3.3%)',일용직:'일용직 (2.97%+고용보험)',기타:'기타 (공제없음)'};
   document.getElementById('psCafeName').textContent=`☕ ${currentCafe.name} · 급여 명세서`;
   document.getElementById('psName').textContent=emp.name;
-  document.getElementById('psPeriod').textContent=`${payY}년 ${payM+1}월 급여 명세서`;
+  document.getElementById('psPeriod').textContent=`${context.year}년 ${context.month+1}월 급여 명세서`;
   document.getElementById('psEmpType').textContent=typeLabel[empType]||empType;
   document.getElementById('psHours').textContent=formatHours2(total)+'시간';
   document.getElementById('psRate').textContent='₩'+(emp.rate||0).toLocaleString();
@@ -3371,6 +3419,10 @@ async function openPayslip(empId){
   calcPayTotal();showScreen('scPayslip');
   resizePayslipMemo(document.getElementById('psBonusMemo'));
   resizePayslipMemo(document.getElementById('psEtcMemo'));
+  return true;
+  }finally{
+    if(request===psLoadSequence)psIsLoading=false;
+  }
 }
 function changeHoliRate(v){
   psHoliRateVal=Math.max(0,psHoliRateVal+v);
@@ -3480,15 +3532,16 @@ function formatPayslipAmount(el,complete=false){
 }
 
 function getPayslipSaveData(){
+  const context=getPayslipMonth();
   calcPayTotal();
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const period=context.period;
   const bonus=getCurrencyValue('psBonus');
   const bonusMemo=document.getElementById('psBonusMemo').value.trim();
   const etc=getCurrencyValue('psEtc');
   const etcMemo=document.getElementById('psEtcMemo').value.trim();
   return {
-    empId:psCurrentEmp.id,
-    cafeId:currentCafe.id,
+    empId:context.empId,
+    cafeId:context.cafeId,
     period,
     holiRateVal:getCurrencyValue('psHoliRateInput'),
     empHolidayRateSnapshot:psCurrentEmp.holidayRate==null?null:(Number(psCurrentEmp.holidayRate)||0),
@@ -3500,9 +3553,9 @@ function getPayslipSaveData(){
   };
 }
 async function savePayslip(){
-  if(!psCurrentEmp||window.isWorkerViewMode||!isAdminMode)return;
+  if(psIsLoading||!psCurrentEmp||window.isWorkerViewMode||!isAdminMode)return;
   const data=getPayslipSaveData();
-  const snap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',psCurrentEmp.id).where('period','==',data.period).get();
+  const snap=await db.collection('payslips').where('cafeId','==',data.cafeId).where('empId','==',data.empId).where('period','==',data.period).get();
   if(!snap.empty){await db.collection('payslips').doc(snap.docs[0].id).update(data);}
   else{await db.collection('payslips').add(data);}
   showToast('✅ 저장됐어요!');
@@ -3756,8 +3809,9 @@ async function calcEmpPay(emp,period){
 }
 
 async function renderPayTable(){
+  const request=++payTableRenderSequence;
   updatePayMonthLabels();
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const {period}=getPayTableMonth();
   const tbl=document.getElementById('payTable');
   const money=v=>Number(v||0)?`${Number(v||0).toLocaleString()}원`:'0';
   const hours=v=>`${formatHours2(v)}<span class="unit-h">h</span>`;
@@ -3769,11 +3823,13 @@ async function renderPayTable(){
   let sumH=0,sumB=0,sumHoli=0,sumBonus=0,sumEtc=0,sumDeduct=0,sumNet=0;
   // Firebase에서 전체 직원 직접 조회 (employees 배열 의존 안 함)
   const empSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
+  if(request!==payTableRenderSequence||getPayTableMonth().period!==period)return;
   const allEmps=[];empSnap.forEach(d=>allEmps.push({id:d.id,...d.data()}));
   allEmps.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
   for(const emp of allEmps){
     // 근무시간
     const pay=await calcEmpPay(emp,period);
+    if(request!==payTableRenderSequence||getPayTableMonth().period!==period)return;
     if(!pay.hasData)continue;
     sumH+=pay.h;sumB+=pay.base;sumHoli+=pay.holi;sumBonus+=pay.bonus;sumEtc+=pay.etc;sumDeduct+=pay.totalDeduct;sumNet+=pay.net;
     const resignBadge=emp.resigned?`<span style="font-size:9px;background:#f5f5f5;color:var(--t3);padding:1px 4px;border-radius:4px;margin-left:3px">퇴사</span>`:'';
@@ -3802,7 +3858,7 @@ async function renderPayTable(){
 }
 
 async function exportExcel(){
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const {year:payY,month:payM,period}=getPayTableMonth();
   const daysInMonth=new Date(payY,payM+1,0).getDate();
   const DAY_KR=['일','월','화','수','목','금','토'];
   const empDataMap={};
@@ -3951,7 +4007,7 @@ async function exportExcel(){
 }
 
 async function exportBankTransferExcel(){
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const {year:payY,month:payM,period}=getPayTableMonth();
   const empSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
   const allEmps=[];empSnap.forEach(d=>allEmps.push({id:d.id,...d.data()}));
   allEmps.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
@@ -4689,7 +4745,7 @@ async function saveProfit(){
 }
 
 async function exportDailyExcel(){
-  const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
+  const {year:payY,month:payM,period}=getPayTableMonth();
 
   // renderPayTable과 동일하게 Firebase에서 직접 전체 직원 조회
   const empSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
@@ -4907,9 +4963,9 @@ window.addEventListener('resize',()=>{
 loadCafes();
 </script>
 
-<script src="zuo-payroll.js?v=2026.11.05.4"></script>
-<script src="zuo-fixes.js?v=2026.11.05.4"></script>
-<script src="zuo-version.js?v=2026.11.05.4"></script>
+<script src="zuo-payroll.js?v=2026.12.05.1"></script>
+<script src="zuo-fixes.js?v=2026.12.05.1"></script>
+<script src="zuo-version.js?v=2026.12.05.1"></script>
 </body>
 </html>
 

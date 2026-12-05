@@ -74,9 +74,10 @@ function environment(employee={...emp},saved=null){
     for(const [day,data] of Object.entries(days))records.workHours.push({id:`${period}-${day}`,cafeId:'cafe',empId:employee.id,period,day:Number(day),...data});
   }
   if(saved)records.payslips.push({id:'slip',cafeId:'cafe',empId:employee.id,period:'2026-10',bonus:500,bonusMemo:'Bonus',etc:200,etcMemo:'Other',...saved});
-  let sequence=0,fail=false;
-  const context={console,payY:2026,payM:9,employees:[employee],currentCafe:{id:'cafe',name:'Test'},
+  let sequence=0,fail=false,getHook=null;
+  const context={console,payY:2026,payM:9,payTableY:2026,payTableM:9,employees:[employee],currentCafe:{id:'cafe',name:'Test'},
     psCurrentEmp:null,psHolidayAssessment:null,psHoliRateVal:0,psWeekCntVal:0,loadedPayslip52:saved,
+    psPeriodContext:null,psLoadSequence:0,psIsLoading:false,
     currentWorkerEmp:null,isAdminMode:true,isWorkerViewMode:false,
     document:{getElementById:element,querySelectorAll:()=>buttons,querySelector:()=>null},
     getCurrencyValue:id=>Number(String(element(id).value).replaceAll(',',''))||0,
@@ -92,6 +93,7 @@ function environment(employee={...emp},saved=null){
         doc(id){return {name,id:id||`new-${++sequence}`};},
         async get(){
           requests.push({name,filters:[...filters]});
+          if(getHook)await getHook({name,filters:[...filters]});
           const docs=records[name].filter(row=>filters.every(([key,value])=>row[key]===value)).map(row=>({id:row.id,ref:{name,id:row.id},data:()=>({...row})}));
           return {docs,empty:!docs.length,forEach:callback=>docs.forEach(callback)};
         }};
@@ -111,11 +113,12 @@ function environment(employee={...emp},saved=null){
   context.window=context;
   vm.createContext(context);
   vm.runInContext(source,context);
+  vm.runInContext(part(html,'function payrollMonth(','function renderPayEmpList('),context);
   vm.runInContext(part(html,'function getWorkDaysFromSnapshot(','function getTimeMinutes('),context);
   vm.runInContext(part(html,'function calcPayTotal(','async function savePayslip('),context);
   vm.runInContext(part(html,'function changePayWeeks(','function calcTax('),context);
   vm.runInContext(part(html,'async function calcEmpPay(','async function renderPayTable('),context);
-  vm.runInContext(part(fixes,'    window.openPayslip=async function(empId){','    window.__zuoTask50PayslipPatched=true;'),context);
+  vm.runInContext(part(html,'async function openPayslip(','function changeHoliRate('),context);
   vm.runInContext(part(fixes,'  async function findPayslipDoc52(','  function setPayslipReadOnly52('),context);
   vm.runInContext(part(fixes,'  function setPayslipReadOnly52(','  async function refreshPayslipConfirmUi52('),context);
   vm.runInContext(part(fixes,'  async function confirmPayslip52(','  function openEmpWorkStatus52('),context);
@@ -123,7 +126,7 @@ function environment(employee={...emp},saved=null){
   vm.runInContext(part(fixes,'  async function defaultPayslipData54(','  async function confirmPayFromCard54('),context);
   vm.runInContext(part(fixes,'  async function findPayslipDoc54(','  async function defaultPayslipData54('),context);
   vm.runInContext(part(fixes,'  async function confirmPayFromCard54(','  function installPayCardConfirm54('),context);
-  return {context,element,buttons,requests,records,writes,setFailure:value=>{fail=value;}};
+  return {context,element,buttons,requests,records,writes,setFailure:value=>{fail=value;},setGetHook:value=>{getHook=value;}};
 }
 
 test('payslip, list totals and direct-confirm data agree and carry exclusion notes',async()=>{
@@ -245,6 +248,102 @@ test('actual work remains a payroll record even when the hourly rate and resulti
   const {context:c}=environment(employee);
   const pay=await c.calcEmpPay(employee,'2026-10');
   assert.equal(pay.net,0);assert.ok(pay.h>0);assert.equal(pay.hasData,true);
+});
+
+test('explicit historical payslip stays bound to its month for save, confirm and release',async()=>{
+  const {context:c,records}=environment();
+  records.payslips.push({id:'december',cafeId:'cafe',empId:emp.id,period:'2026-12',confirmed:true,bonus:777});
+  const december=JSON.stringify(records.payslips[0]);
+  c.payM=11;
+  await c.openPayslip(emp.id,{period:'2026-10'});
+  assert.match(c.document.getElementById('psPeriod').textContent,/2026년 10월/);
+  c.payM=8;
+  assert.equal(c.getPayslipSaveData().period,'2026-10');
+  await c.confirmPayslip52();
+  assert.equal(records.payslips.find(row=>row.period==='2026-10').confirmed,true);
+  await c.confirmPayslip52();
+  assert.equal(records.payslips.find(row=>row.period==='2026-10').confirmed,false);
+  assert.equal(JSON.stringify(records.payslips.find(row=>row.id==='december')),december);
+  assert.equal(records.workConfirm[0].period,'2026-10');
+});
+
+test('direct card confirmation and release affect only the explicitly selected month',async()=>{
+  const {context:c,records}=environment();
+  c.payM=10;
+  records.payslips.push({id:'december',cafeId:'cafe',empId:emp.id,period:'2026-12',confirmed:true,bonus:777});
+  const december=JSON.stringify(records.payslips[0]);
+  await c.confirmPayFromCard54(emp.id,'2026-11');
+  assert.equal(records.payslips.find(row=>row.period==='2026-11').confirmed,true);
+  await c.confirmPayFromCard54(emp.id,'2026-11');
+  assert.equal(records.payslips.find(row=>row.period==='2026-11').confirmed,false);
+  assert.equal(JSON.stringify(records.payslips.find(row=>row.id==='december')),december);
+  assert.ok(records.workConfirm.every(row=>row.period==='2026-11'));
+});
+
+test('stale card callbacks and a changed month during an async lookup cannot confirm anything',async()=>{
+  const {context:c,writes,setGetHook}=environment();
+  c.payM=10;
+  await c.confirmPayFromCard54(emp.id,'2026-12');
+  assert.equal(writes.length,0);
+  setGetHook(({name})=>{if(name==='payslips')c.payM=11;});
+  await c.confirmPayFromCard54(emp.id,'2026-11');
+  assert.equal(writes.length,0);
+});
+
+test('a confirmation payload for another period is rejected before any write',async()=>{
+  const {context:c,writes}=environment();
+  c.console={error:()=>{}};
+  assert.equal(await c.setPayrollConfirmation(emp.id,'2026-11',true,{empId:emp.id,cafeId:'cafe',period:'2026-12'}),false);
+  assert.equal(writes.length,0);
+});
+
+test('a slow old payslip response cannot overwrite the month opened more recently',async()=>{
+  const {context:c,element,records,setGetHook}=environment();
+  records.workHours.push({id:'nov',cafeId:'cafe',empId:emp.id,period:'2026-11',day:1,workMin:180});
+  let release,started,blockedOnce=false;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  const waiting=new Promise(resolve=>{started=resolve;});
+  setGetHook(async({name,filters})=>{
+    if(!blockedOnce&&name==='workHours'&&filters.some(([key,value])=>key==='period'&&value==='2026-10')){blockedOnce=true;started();await blocked;}
+  });
+  const old=c.openPayslip(emp.id,{period:'2026-10'});
+  await waiting;
+  await c.openPayslip(emp.id,{period:'2026-11'});
+  release();
+  assert.equal(await old,false);
+  assert.match(element('psPeriod').textContent,/2026년 11월/);
+  assert.equal(element('psHours').textContent,'3.00시간');
+  assert.equal(c.getPayslipSaveData().period,'2026-11');
+});
+
+test('work-status entry accepts selected month, preserves payroll selection on return and keeps default entry current',()=>{
+  const {context:c}=environment();
+  c.currentWorkerEmp={...emp};c.hasWorkerSession=()=>true;
+  c.initWkTimeSelects=()=>{};c.loadWorkHours=()=>{};c.loadConfirmStatus=()=>{};
+  c.getComputedStyle=()=>({getPropertyValue:()=>''});
+  c.showScreen=id=>{c.screen=id;};
+  vm.runInContext(part(html,'function enterWorkerInput(','function loadWorkHours('),c);
+  vm.runInContext(part(html,'function goWorkerBack(','function isMaster('),c);
+  vm.runInContext(part(fixes,'  function openEmpWorkStatus52(','  function installPayListPatch52('),c);
+  c.payM=10;c.openEmpWorkStatus52(emp.id,'2026-11');
+  assert.equal(c.wkY,2026);assert.equal(c.wkM,10);
+  c.goWorkerBack();assert.equal(c.screen,'scPayManage');assert.equal(c.payM,10);
+  c.enterWorkerInput();
+  const now=new Date();assert.equal(c.wkY,now.getFullYear());assert.equal(c.wkM,now.getMonth());
+});
+
+test('payroll-management and monthly-table selections are independent across year boundaries',()=>{
+  const {context:c,element}=environment();
+  let active='scPayManage';
+  c.document.getElementById=id=>{const el=element(id);el.classList={contains:()=>id===active};return el;};
+  c.MONTHS=Array.from({length:12},(_,index)=>`${index+1}월`);
+  c.renderPayEmpList=()=>{};c.renderPayTable=()=>{};
+  c.payY=2027;c.payM=0;c.payTableY=2026;c.payTableM=11;
+  c.changePayMonth(-1);assert.equal(c.getPayManageMonth().period,'2026-12');
+  c.changePayMonth(1);assert.equal(c.getPayManageMonth().period,'2027-01');
+  active='scPayTable';c.changePayMonth(-1);
+  assert.equal(c.getPayTableMonth().period,'2026-11');
+  assert.equal(c.getPayManageMonth().period,'2027-01');
 });
 
 test('inline scripts parse and service worker precaches both versioned payroll scripts',()=>{

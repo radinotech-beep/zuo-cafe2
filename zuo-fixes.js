@@ -726,51 +726,8 @@
     if(window.__zuoTask50PayslipPatched)return true;
     if(typeof openPayslip!=='function'||typeof db==='undefined')return false;
 
-    window.openPayslip=async function(empId){
-      const emp=employees.find(e=>e.id===empId);if(!emp)return;
-      psCurrentEmp=emp;
-      const period=`${payY}-${String(payM+1).padStart(2,'0')}`;
-      const snap=await db.collection('workHours').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
-      const workDays=getWorkDaysFromSnapshot(snap);
-      const total=sumWorkDays(workDays);
-      const base=Math.round(total*(emp.rate||0));
-      psHolidayAssessment=await ZuoPayroll.load(emp,period,workDays);
-      psHoliRateVal=psHolidayAssessment.rate;
-      psWeekCntVal=psHolidayAssessment.eligibleCount;
-
-      const psSnap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
-      let savedBonus=0,savedBonusMemo='',savedEtc=0,savedEtcMemo='';
-      if(!psSnap.empty){
-        const saved=psSnap.docs[0].data();
-        const holiday=ZuoPayroll.values(emp,saved,psHolidayAssessment);
-        psHoliRateVal=holiday.rate;
-        psWeekCntVal=holiday.count;
-        savedBonus=saved.bonus||0;
-        savedBonusMemo=saved.bonusMemo||'';
-        savedEtc=saved.etc||0;
-        savedEtcMemo=saved.etcMemo||'';
-      }
-
-      const empType=emp.empType||'기타';
-      const typeLabel={정규직:'정규직 (4대보험)',프리랜서:'프리랜서 (3.3%)',일용직:'일용직 (2.97%+고용보험)',기타:'기타 (공제없음)'};
-      document.getElementById('psCafeName').textContent=`☕ ${currentCafe.name} · 급여 명세서`;
-      document.getElementById('psName').textContent=emp.name;
-      document.getElementById('psPeriod').textContent=`${payY}년 ${payM+1}월 급여 명세서`;
-      document.getElementById('psEmpType').textContent=typeLabel[empType]||empType;
-      document.getElementById('psHours').textContent=formatHours2(total)+'시간';
-      document.getElementById('psRate').textContent='₩'+(emp.rate||0).toLocaleString();
-      document.getElementById('psBase').textContent='₩'+base.toLocaleString();
-      document.getElementById('psHoliRate').textContent='₩'+psHoliRateVal.toLocaleString();
-      setCurrencyValue('psHoliRateInput',psHoliRateVal);
-      document.getElementById('psWeekCnt').textContent=psWeekCntVal;
-      document.getElementById('psWeekCntDisp').textContent=psWeekCntVal+'회';
-      setCurrencyValue('psBonus',savedBonus);
-      document.getElementById('psBonusMemo').value=savedBonusMemo;
-      setCurrencyValue('psEtc',savedEtc);
-      document.getElementById('psEtcMemo').value=savedEtcMemo;
-      calcPayTotal();showScreen('scPayslip');
-      resizePayslipMemo(document.getElementById('psBonusMemo'));
-      resizePayslipMemo(document.getElementById('psEtcMemo'));
+    window.openPayslip=async function(empId,opts){
+      return loadPayslipView(empId,opts);
     };
 
     window.__zuoTask50PayslipPatched=true;
@@ -793,7 +750,7 @@
   let originalSavePayslip51=null;
 
   function payPeriod(){
-    return `${payY}-${String(payM+1).padStart(2,'0')}`;
+    return getPayManageMonth().period;
   }
 
   function ensurePayslipControls(){
@@ -821,7 +778,7 @@
   }
 
   async function findPayslipDoc(empId,period){
-    const snap=await db.collection('payslips').where('empId','==',empId).where('period','==',period).limit(1).get();
+    const snap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).limit(1).get();
     if(snap.empty)return null;
     return {id:snap.docs[0].id,data:snap.docs[0].data()};
   }
@@ -857,24 +814,27 @@
   }
 
   async function applyPayslipMode(){
-    if(!psCurrentEmp)return;
-    const found=await findPayslipDoc(psCurrentEmp.id,payPeriod());
+    if(!psCurrentEmp||psIsLoading)return;
+    const context=getPayslipMonth();
+    const found=await findPayslipDoc(context.empId,context.period);
+    if(psPeriodContext!==context)return;
     updateConfirmButton(!!found?.data?.confirmed);
     setPayslipReadOnly(!!window.isWorkerViewMode);
   }
 
   async function confirmPayslip(){
-    if(!psCurrentEmp)return;
+    if(psIsLoading||!isAdminMode||window.isWorkerViewMode||!psCurrentEmp)return;
+    const context=getPayslipMonth();
     if(!confirm('확정하면 직원이 명세서를 열람할 수 있어요. 확정하시겠어요?'))return;
-    const period=payPeriod();
-    let found=await findPayslipDoc(psCurrentEmp.id,period);
+    const period=context.period;
+    let found=await findPayslipDoc(context.empId,period);
     if(!found){
       await savePayslip();
-      found=await findPayslipDoc(psCurrentEmp.id,period);
+      found=await findPayslipDoc(context.empId,period);
     }
     if(!found){showToast('명세서를 저장하지 못했어요');return;}
-    const ts=(typeof firebase!=='undefined'&&firebase.firestore?.FieldValue?.serverTimestamp)?firebase.firestore.FieldValue.serverTimestamp():Date.now();
-    await db.collection('payslips').doc(found.id).update({confirmed:true,confirmedAt:ts});
+    if(psPeriodContext!==context)return;
+    if(!await setPayrollConfirmation(context.empId,period,true,getPayslipSaveData()))return;
     updateConfirmButton(true);
     if(typeof renderPayEmpList==='function')renderPayEmpList();
     showToast('급여명세서를 확정했어요');
@@ -886,30 +846,34 @@
     currentWorkerEmp=emp;
     workerAuthPurpose='time';
     isAdminMode=true;
-    enterWorkerInput();
+    enterWorkerInput('scPayManage',getPayManageMonth());
   }
 
   function installPayListPatch(){
     if(typeof renderPayEmpList!=='function'||typeof db==='undefined')return false;
     window.renderPayEmpList=async function(){
+      const request=++payListRenderSequence;
+      const cafeId=currentCafe?.id;
+      if(!cafeId)return;
       updatePayMonthLabels();
       const w=document.getElementById('payEmpList');
       if(!w)return;
       if(!employees.length){w.innerHTML=`<div style="text-align:center;padding:24px;font-size:12px;color:var(--t3)">등록된 직원이 없어요</div>`;return;}
       const period=payPeriod();
       const psSnap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('period','==',period).get();
+      if(request!==payListRenderSequence||currentCafe?.id!==cafeId||getPayManageMonth().period!==period)return;
       const confirmedMap={};
       psSnap.forEach(doc=>{const d=doc.data();if(d.confirmed)confirmedMap[d.empId]=true;});
       const colors=['var(--gl)','#EEEDFE','#FBEAF0','#E6F1FB','var(--al)'];
       const tcolors=['var(--gd)','#3C3489','#72243E','#0C447C','var(--ad)'];
       w.className='pay-compact-grid';
       w.innerHTML=employees.filter(e=>!e.resigned).map((e,i)=>`
-        <div class="pay-compact-card" style="position:relative" onclick="openPayslip('${e.id}')">
+        <div class="pay-compact-card" style="position:relative" onclick="openPayEmployeePayslip('${e.id}','${period}')">
           ${confirmedMap[e.id]?'<div class="pay-confirm-badge">🔒 확정</div>':''}
           <div class="emp-avatar" style="background:${colors[i%5]};color:${tcolors[i%5]}">${e.name.substring(0,2)}</div>
           <div style="flex:1;min-width:0"><div class="emp-nm">${e.name}</div><div class="emp-info">시급 ₩${(e.rate||0).toLocaleString()} · 주휴단가 ₩${(e.holidayRate||0).toLocaleString()}</div></div>
           <div class="pay-card-actions">
-            <button class="pay-compact-action" onclick="event.stopPropagation();openPayslip('${e.id}')">명세서</button>
+            <button class="pay-compact-action" onclick="event.stopPropagation();openPayEmployeePayslip('${e.id}','${period}')">명세서</button>
             <button class="pay-compact-action pay-time-action" onclick="event.stopPropagation();openEmpWorkTime('${e.id}')">근무시간</button>
           </div>
         </div>`).join('');
@@ -920,16 +884,13 @@
   async function openWorkerConfirmedPayslip(){
     if(!currentWorkerEmp){showToast('직원 정보를 확인할 수 없어요');return;}
     const now=new Date();
-    const oldY=payY,oldM=payM;
-    payY=now.getFullYear();
-    payM=now.getMonth();
-    const found=await findPayslipDoc(currentWorkerEmp.id,payPeriod());
+    const period=payrollMonth(now.getFullYear(),now.getMonth()).period;
+    const found=await findPayslipDoc(currentWorkerEmp.id,period);
     if(!found||!found.data.confirmed){
-      payY=oldY;payM=oldM;
       showToast('아직 이번달 급여가 확정되지 않았어요 🙏');
       return;
     }
-    await openPayslip(currentWorkerEmp.id,{workerView:true});
+    await openPayslip(currentWorkerEmp.id,{workerView:true,period});
   }
 
   function installWorkerPayslipCard(){
@@ -971,8 +932,10 @@
     if(originalOpenPayslip51&&!window.__zuoTask51OpenPayslipPatched){
       window.openPayslip=async function(empId,opts){
         window.isWorkerViewMode=!!(opts&&opts.workerView);
-        await originalOpenPayslip51.call(this,empId);
+        const loaded=await originalOpenPayslip51.call(this,empId,opts);
+        if(loaded===false)return false;
         await applyPayslipMode();
+        return true;
       };
       window.__zuoTask51OpenPayslipPatched=true;
     }
@@ -1005,7 +968,7 @@
   let originalRenderPayEmpList52=null;
   let loadedPayslip52=null;
 
-  function payPeriod52(){return `${payY}-${String(payM+1).padStart(2,'0')}`;}
+  function payPeriod52(){return getPayManageMonth().period;}
 
   function qsPayslipButton(match){
     return [...document.querySelectorAll('#scPayslip button')].find(match)||null;
@@ -1093,61 +1056,73 @@
   }
 
   async function refreshPayslipConfirmUi52(){
-    if(!psCurrentEmp)return;
-    const found=await findPayslipDoc52(psCurrentEmp.id,payPeriod52());
+    if(!psCurrentEmp||psIsLoading)return;
+    const context=getPayslipMonth();
+    const found=await findPayslipDoc52(context.empId,context.period);
+    if(psPeriodContext!==context)return;
     loadedPayslip52=found?.data||null;
     setConfirmState52(!!found?.data?.confirmed);
     setPayslipReadOnly52(!!window.isWorkerViewMode);
   }
 
   async function confirmPayslip52(){
-    if(!isAdminMode||window.isWorkerViewMode||!psCurrentEmp)return;
-    const period=payPeriod52();
-    const found=await findPayslipDoc52(psCurrentEmp.id,period);
+    if(psIsLoading||!isAdminMode||window.isWorkerViewMode||!psCurrentEmp)return;
+    const context=getPayslipMonth();
+    const {period,empId}=context;
     const currentData=getPayslipSaveData();
+    const found=await findPayslipDoc52(empId,period);
+    if(psPeriodContext!==context||currentCafe?.id!==context.cafeId||window.isWorkerViewMode)return;
     const changed=!!found?.data?.confirmed&&hasPayslipEdits(found.data,currentData);
     const confirmed=!found?.data?.confirmed||changed;
-    if(!confirm(changed?'수정한 급여 금액과 주휴 횟수로 다시 확정할까요?':confirmed?'급여명세서와 근무현황을 함께 확정할까요?':'확정을 해제하면 직원이 명세서를 열람할 수 없고 근무현황을 수정할 수 있어요. 해제할까요?'))return;
+    const label=`${context.year}년 ${context.month+1}월`;
+    if(!confirm(changed?`${label} 수정한 급여 금액과 주휴 횟수로 다시 확정할까요?`:confirmed?`${label} 급여명세서와 근무현황을 함께 확정할까요?`:`${label} 확정을 해제하면 직원이 명세서를 열람할 수 없고 근무현황을 수정할 수 있어요. 해제할까요?`))return;
     const data=confirmed?currentData:null;
-    if(!await setPayrollConfirmation(psCurrentEmp.id,period,confirmed,data))return;
+    if(!await setPayrollConfirmation(empId,period,confirmed,data))return;
+    if(psPeriodContext!==context)return;
     loadedPayslip52={...found?.data,...data,confirmed};
     setConfirmState52(confirmed);
     if(typeof renderPayEmpList==='function')renderPayEmpList();
     showToast(confirmed?'급여명세서와 근무현황을 확정했어요':'급여명세서와 근무현황 확정을 해제했어요');
   }
 
-  function openEmpWorkStatus52(empId){
+  function openEmpWorkStatus52(empId,period=getPayManageMonth().period){
+    if(period!==getPayManageMonth().period){showToast('선택한 월이 바뀌었어요. 다시 선택해주세요');return;}
+    const selected=payrollMonthFromPeriod(period);
     const emp=employees.find(e=>e.id===empId);
     if(!emp)return;
     currentWorkerEmp=emp;
     workerAuthPurpose='time';
     isAdminMode=true;
-    enterWorkerInput('scPayManage');
+    enterWorkerInput('scPayManage',selected);
   }
 
   function installPayListPatch52(){
     if(typeof renderPayEmpList!=='function'||typeof db==='undefined')return false;
     if(!originalRenderPayEmpList52)originalRenderPayEmpList52=renderPayEmpList;
     window.renderPayEmpList=async function(){
+      const request=++payListRenderSequence;
+      const cafeId=currentCafe?.id;
+      if(!cafeId)return;
       updatePayMonthLabels();
       const w=document.getElementById('payEmpList');
       if(!w)return;
       if(!employees.length){w.innerHTML=`<div style="text-align:center;padding:24px;font-size:12px;color:var(--t3)">등록된 직원이 없어요</div>`;return;}
       const period=payPeriod52();
       const psSnap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('period','==',period).get();
+      if(request!==payListRenderSequence||currentCafe?.id!==cafeId||getPayManageMonth().period!==period)return;
       const confirmedMap={};
       psSnap.forEach(doc=>{const d=doc.data();if(d.confirmed)confirmedMap[d.empId]=true;});
       const colors=['var(--gl)','#EEEDFE','#FBEAF0','#E6F1FB','var(--al)'];
       const tcolors=['var(--gd)','#3C3489','#72243E','#0C447C','var(--ad)'];
       w.className='pay-compact-grid';
       w.innerHTML=employees.filter(e=>!e.resigned).map((e,i)=>`
-        <div class="pay-compact-card" style="position:relative" onclick="openPayslip('${e.id}')">
+        <div class="pay-compact-card" style="position:relative" onclick="openPayEmployeePayslip('${e.id}','${period}')">
           ${confirmedMap[e.id]?'<div class="pay-confirm-badge">🔒 확정</div>':''}
           <div class="emp-avatar" style="background:${colors[i%5]};color:${tcolors[i%5]}">${e.name.substring(0,2)}</div>
           <div style="flex:1;min-width:0"><div class="emp-nm">${e.name}</div><div class="emp-info">시급 ₩${(e.rate||0).toLocaleString()} · 주휴단가 ₩${(e.holidayRate||0).toLocaleString()}</div></div>
           <div class="pay-card-actions">
-            <button class="pay-compact-action" onclick="event.stopPropagation();openPayslip('${e.id}')">명세서</button>
-            <button class="pay-compact-action pay-time-action" onclick="event.stopPropagation();openEmpWorkStatus52('${e.id}')">근무현황</button>
+            <button class="pay-compact-action" onclick="event.stopPropagation();openPayEmployeePayslip('${e.id}','${period}')">명세서</button>
+            <button class="pay-compact-action pay-time-action" onclick="event.stopPropagation();openEmpWorkStatus52('${e.id}','${period}')">근무현황</button>
           </div>
         </div>`).join('');
     };
@@ -1190,9 +1165,11 @@
     if(originalOpenPayslip52&&!window.__zuoTask52OpenPayslipPatched){
       window.openPayslip=async function(empId,opts){
         window.isWorkerViewMode=!!(opts&&opts.workerView);
-        await originalOpenPayslip52.call(this,empId,opts);
+        const loaded=await originalOpenPayslip52.call(this,empId,opts);
+        if(loaded===false)return false;
         ensurePayslipControls52();
         await refreshPayslipConfirmUi52();
+        return true;
       };
       window.__zuoTask52OpenPayslipPatched=true;
     }
@@ -1330,10 +1307,8 @@
   async function openWorkerPayslipPeriod53(period){
     const p=normalizePeriod53(period);
     if(!p.year||!p.month){showToast('명세서 기간을 확인할 수 없어요');return;}
-    payY=p.year;
-    payM=p.month-1;
     window.isWorkerViewMode=true;
-    await openPayslip(currentWorkerEmp.id,{workerView:true});
+    await openPayslip(currentWorkerEmp.id,{workerView:true,period:p.key});
   }
 
   function injectTask53Style(){
@@ -1389,18 +1364,22 @@ async function isPayrollConfirmed(empId,period){
 async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
   if(!isAdminMode||window.isWorkerViewMode)return false;
   try{
-    const slips=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
-    const work=await db.collection('workConfirm').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).get();
+    const cafeId=currentCafe.id;
+    payrollMonthFromPeriod(period);
+    if(newPayslip&&(newPayslip.period!==period||newPayslip.empId!==empId||newPayslip.cafeId!==cafeId))throw new Error('Payslip target mismatch');
+    const slips=await db.collection('payslips').where('cafeId','==',cafeId).where('empId','==',empId).where('period','==',period).get();
+    const work=await db.collection('workConfirm').where('cafeId','==',cafeId).where('empId','==',empId).where('period','==',period).get();
+    if(currentCafe?.id!==cafeId)return false;
     if(slips.empty&&!newPayslip){showToast('명세서를 먼저 저장해주세요');return false;}
     const batch=db.batch();
     const state={confirmed,confirmedAt:confirmed?firebase.firestore.FieldValue.serverTimestamp():null,updatedAt:Date.now()};
     if(slips.empty){
-      batch.set(db.collection('payslips').doc(),{...newPayslip,empId,cafeId:currentCafe.id,period,...state});
+      batch.set(db.collection('payslips').doc(),{...newPayslip,empId,cafeId,period,...state});
     }else{
       slips.docs.forEach(doc=>batch.update(doc.ref,{...newPayslip,...state}));
     }
     if(work.empty){
-      batch.set(db.collection('workConfirm').doc(),{empId,cafeId:currentCafe.id,period,...state});
+      batch.set(db.collection('workConfirm').doc(),{empId,cafeId,period,...state});
     }else{
       work.docs.forEach(doc=>batch.update(doc.ref,state));
     }
@@ -1417,7 +1396,7 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
 
 /* Task #54: direct payslip confirmation from pay employee cards */
 (function(){
-  function payPeriod54(){return `${payY}-${String(payM+1).padStart(2,'0')}`;}
+  function payPeriod54(){return getPayManageMonth().period;}
 
   async function findPayslipDoc54(empId,period){
     const snap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('empId','==',empId).where('period','==',period).limit(1).get();
@@ -1446,15 +1425,21 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
     };
   }
 
-  async function confirmPayFromCard54(empId){
+  async function confirmPayFromCard54(empId,period=getPayManageMonth().period){
     if(!isAdminMode)return;
+    window.isWorkerViewMode=false;
+    const selected=payrollMonthFromPeriod(period);
+    const cafeId=currentCafe.id;
+    const targetUnchanged=()=>currentCafe?.id===cafeId&&getPayManageMonth().period===period;
+    if(!targetUnchanged()){showToast('선택한 월이 바뀌었어요. 다시 선택해주세요');return;}
     const emp=employees.find(e=>e.id===empId);
     if(!emp)return;
-    const period=payPeriod54();
     const found=await findPayslipDoc54(empId,period);
+    if(!targetUnchanged())return;
     const confirmed=!found?.data?.confirmed;
-    if(!confirm(`${emp.name}님의 ${payY}년 ${payM+1}월 급여명세서와 근무현황을 ${confirmed?'확정':'확정 해제'}할까요?`))return;
+    if(!confirm(`${emp.name}님의 ${selected.year}년 ${selected.month+1}월 급여명세서와 근무현황을 ${confirmed?'확정':'확정 해제'}할까요?`))return;
     const data=confirmed?await defaultPayslipData54(emp,period,found?.data):null;
+    if(!targetUnchanged())return;
     if(!await setPayrollConfirmation(empId,period,confirmed,data))return;
     showToast(confirmed?'급여명세서와 근무현황을 확정했어요':'급여명세서와 근무현황 확정을 해제했어요');
     if(typeof renderPayEmpList==='function')renderPayEmpList();
@@ -1463,12 +1448,16 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
   function installPayCardConfirm54(){
     if(typeof renderPayEmpList!=='function'||typeof db==='undefined')return false;
     window.renderPayEmpList=async function(){
+      const request=++payListRenderSequence;
+      const cafeId=currentCafe?.id;
+      if(!cafeId)return;
       updatePayMonthLabels();
       const w=document.getElementById('payEmpList');
       if(!w)return;
       if(!employees.length){w.innerHTML=`<div style="text-align:center;padding:24px;font-size:12px;color:var(--t3)">등록된 직원이 없어요</div>`;return;}
       const period=payPeriod54();
       const psSnap=await db.collection('payslips').where('cafeId','==',currentCafe.id).where('period','==',period).get();
+      if(request!==payListRenderSequence||currentCafe?.id!==cafeId||getPayManageMonth().period!==period)return;
       const confirmedMap={};
       psSnap.forEach(doc=>{const d=doc.data();if(d.confirmed)confirmedMap[d.empId]=true;});
       const colors=['var(--gl)','#EEEDFE','#FBEAF0','#E6F1FB','var(--al)'];
@@ -1476,14 +1465,14 @@ async function setPayrollConfirmation(empId,period,confirmed,newPayslip=null){
       w.className='pay-compact-grid';
       w.innerHTML=employees.filter(e=>!e.resigned).map((e,i)=>{
         const confirmed=!!confirmedMap[e.id];
-        return `<div class="pay-compact-card" style="position:relative" onclick="openPayslip('${e.id}')">
+        return `<div class="pay-compact-card" data-period="${period}" style="position:relative" onclick="openPayEmployeePayslip('${e.id}','${period}')">
           ${confirmed?'<div class="pay-confirm-badge">🔒 확정</div>':''}
           <div class="emp-avatar" style="background:${colors[i%5]};color:${tcolors[i%5]}">${e.name.substring(0,2)}</div>
           <div style="flex:1;min-width:0"><div class="emp-nm">${e.name}</div><div class="emp-info">시급 ₩${(e.rate||0).toLocaleString()} · 주휴단가 ₩${(e.holidayRate||0).toLocaleString()}</div></div>
           <div class="pay-card-actions pay-card-actions-3">
-            <button class="pay-compact-action" onclick="event.stopPropagation();openPayslip('${e.id}')">명세서</button>
-            <button class="pay-compact-action pay-time-action" onclick="event.stopPropagation();openEmpWorkStatus52('${e.id}')">근무현황</button>
-            <button class="pay-compact-action pay-confirm-action" onclick="event.stopPropagation();confirmPayFromCard54('${e.id}')">${confirmed?'확정 해제':'급여확정'}</button>
+            <button class="pay-compact-action" onclick="event.stopPropagation();openPayEmployeePayslip('${e.id}','${period}')">명세서</button>
+            <button class="pay-compact-action pay-time-action" onclick="event.stopPropagation();openEmpWorkStatus52('${e.id}','${period}')">근무현황</button>
+            <button class="pay-compact-action pay-confirm-action" onclick="event.stopPropagation();confirmPayFromCard54('${e.id}','${period}')">${confirmed?'확정 해제':'급여확정'}</button>
           </div>
         </div>`;
       }).join('');

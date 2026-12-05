@@ -46,18 +46,32 @@ const fixtures={
     const context=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});
     await context.addInitScript(data=>{
       window.__fixtures=data;
-      const snapshot=rows=>{
-        const docs=rows.map(row=>({id:row.id,data:()=>({...row}),ref:{id:row.id}}));
+      window.__testWrites=[];
+      window.__allowTestWrites=false;
+      let idSequence=0;
+      const snapshot=(name,rows)=>{
+        const docs=rows.map(row=>({id:row.id,data:()=>({...row}),ref:{id:row.id,collection:name}}));
         return {empty:!docs.length,docs,forEach:callback=>docs.forEach(callback)};
       };
       const db={collection(name){
         const filters=[];
         const q={where(key,op,value){filters.push([key,value]);return q;},limit(){return q;},orderBy(){return q;},
-          async get(){return snapshot((window.__fixtures[name]||[]).filter(row=>filters.every(([k,v])=>row[k]===v)));},
+          async get(){return snapshot(name,(window.__fixtures[name]||[]).filter(row=>filters.every(([k,v])=>row[k]===v)));},
           onSnapshot(callback){setTimeout(async()=>callback(await q.get()),0);return ()=>{};},
-          doc(){throw new Error('No writes permitted in browser test');},add(){throw new Error('No writes permitted in browser test');}};
+          doc(id){return {id:id||'test-'+(++idSequence),collection:name};},add(){throw new Error('No direct writes permitted in browser test');}};
         return q;
-      },batch(){throw new Error('No writes permitted in browser test');}};
+      },batch(){
+        const pending=[];
+        return {set:(ref,value)=>pending.push({ref,value}),update:(ref,value)=>pending.push({ref,value}),async commit(){
+          if(!window.__allowTestWrites)throw new Error('No writes permitted in browser test');
+          for(const {ref,value} of pending){
+            const rows=window.__fixtures[ref.collection]||(window.__fixtures[ref.collection]=[]);
+            let row=rows.find(item=>item.id===ref.id);
+            if(row)Object.assign(row,structuredClone(value));else{row={id:ref.id,...structuredClone(value)};rows.push(row);}
+            window.__testWrites.push({collection:ref.collection,period:row.period,id:row.id});
+          }
+        }};
+      }};
       window.firebase={initializeApp(){},firestore:()=>db};
       window.firebase.firestore.FieldValue={serverTimestamp:()=>123};
     },fixtures);
@@ -78,7 +92,7 @@ const fixtures={
     await page.evaluate(async()=>{
       currentCafe={...window.__fixtures.cafes[0]};
       employees=window.__fixtures.employees;
-      isAdminMode=true;payY=2026;payM=9;
+      isAdminMode=true;payY=2026;payM=9;payTableY=2026;payTableM=9;
       await openPayslip('target');
     });
     assert.equal(await page.locator('#psHoliTotal').innerText(),'₩0');
@@ -188,8 +202,94 @@ const fixtures={
     assert.equal((await page.locator('#payTable').innerText()).includes('Test'),true);
     assert.equal(await page.locator('#workerPayslipList .worker-pay-row').count(),1);
     assert.match(await page.locator('#workerPayslipList .worker-pay-row').innerText(),/500/);
+
+    manifestUnavailable=false;publishedVersion=version;
+    await page.evaluate(()=>ZuoVersion.check());
+    await page.evaluate(async()=>{
+      const data=window.__fixtures;
+      Object.assign(data.employees[0],{resigned:false,rate:10000,holidayRate:0});
+      data.workHours=['2026-09','2026-10','2026-11','2026-12','2027-01'].map((period,index)=>({
+        id:'period-'+period,cafeId:'cafe',empId:'target',period,day:1,workMin:(index+1)*60
+      }));
+      data.payslips=[{id:'december-sentinel',cafeId:'cafe',empId:'target',period:'2026-12',holiRateVal:0,weekCntVal:0,bonus:777,etc:0,confirmed:true}];
+      data.workConfirm=[];
+      window.__testWrites=[];window.__allowTestWrites=true;
+      isAdminMode=true;window.isWorkerViewMode=false;
+      payY=2026;payM=11;payTableY=2026;payTableM=11;
+      showScreen('scPayManage');await renderPayEmpList();
+    });
+    await page.setViewportSize({width:390,height:844});
+    const december=await page.evaluate(()=>JSON.stringify(window.__fixtures.payslips.find(row=>row.id==='december-sentinel')));
+    const card=page.locator('#payEmpList .pay-compact-card').first();
+    const chooseMonth=async period=>{
+      const [year,month]=period.split('-').map(Number);
+      const target=year*12+month-1;
+      while(true){
+        const selected=await page.evaluate(()=>payY*12+payM);
+        if(selected===target)break;
+        await page.locator(`#scPayManage button[onclick="changePayMonth(${selected>target?-1:1})"]`).click();
+      }
+      await page.waitForFunction(period=>document.querySelector('#payEmpList .pay-compact-card')?.dataset.period===period,period);
+    };
+    for(const [period,hours] of [['2026-11',3],['2026-10',2],['2026-09',1],['2027-01',5]]){
+      await chooseMonth(period);
+      const [year,month]=period.split('-').map(Number);
+      const label=`${year}년 ${month}월`;
+      await card.getByRole('button',{name:'명세서',exact:true}).click();
+      await page.waitForFunction(label=>document.getElementById('psPeriod').textContent===label+' 급여 명세서',label);
+      assert.equal(await page.locator('#psHours').innerText(),hours.toFixed(2)+'시간');
+      assert.equal(await page.locator('#psBase').innerText(),'₩'+(hours*10000).toLocaleString('en-US'));
+      assert.equal(await page.evaluate(()=>getPayslipSaveData().period),period);
+      if(period==='2026-11')await page.screenshot({path:path.join(artifactDir,'task54-payslip-november.png'),fullPage:true});
+      await page.locator('#psHdrBar .back-btn').click();
+      assert.equal(await page.locator('#payMonthTitle').innerText(),label);
+      await card.getByRole('button',{name:'근무현황',exact:true}).click();
+      await page.waitForFunction(label=>document.getElementById('workMonthTitle').textContent===label,label);
+      assert.equal(await page.locator('#wkTotal').innerText(),hours.toFixed(2)+'시간');
+      if(period==='2026-11')await page.screenshot({path:path.join(artifactDir,'task54-work-november.png'),fullPage:true});
+      await page.locator('#scWorkerInput .back-btn').click();
+      assert.equal(await page.locator('#payMonthTitle').innerText(),label);
+      page.once('dialog',dialog=>{assert.ok(dialog.message().includes(label));dialog.accept();});
+      await card.getByRole('button',{name:'급여확정',exact:true}).click();
+      await page.waitForFunction(period=>window.__fixtures.payslips.some(row=>row.period===period&&row.confirmed),period);
+      await page.waitForFunction(()=>document.querySelector('#payEmpList .pay-confirm-action')?.textContent==='확정 해제');
+      page.once('dialog',dialog=>{assert.ok(dialog.message().includes(label));dialog.accept();});
+      await card.getByRole('button',{name:'확정 해제',exact:true}).click();
+      await page.waitForFunction(period=>window.__fixtures.payslips.some(row=>row.period===period&&row.confirmed===false),period);
+      assert.equal(await page.evaluate(()=>JSON.stringify(window.__fixtures.payslips.find(row=>row.id==='december-sentinel'))),december);
+    }
+    assert.ok((await page.evaluate(()=>window.__testWrites)).every(write=>write.period!=='2026-12'));
+    await chooseMonth('2026-12');
+    await card.getByRole('button',{name:'명세서',exact:true}).click();
+    await page.waitForFunction(()=>document.getElementById('psPeriod').textContent==='2026년 12월 급여 명세서');
+    assert.equal(await page.locator('#psHours').innerText(),'4.00시간');
+    await page.locator('#psHdrBar .back-btn').click();
+    await page.evaluate(async()=>{quickNav('table');await renderPayTable();});
+    await page.locator('#scPayTable button[onclick="changePayMonth(-1)"]').click();
+    assert.equal(await page.locator('#payTableMonth').innerText(),'2026년 11월');
+    assert.equal(await page.evaluate(()=>getPayManageMonth().period),'2026-12');
+    await page.evaluate(()=>quickNav('pay'));
+    assert.equal(await page.locator('#payMonthTitle').innerText(),'2026년 12월');
+    await page.evaluate(async()=>{
+      isAdminMode=false;currentWorkerEmp=employees[0];
+      window.__fixtures.payslips.find(row=>row.period==='2026-09').confirmed=true;
+      await openWorkerPayslipList53();
+    });
+    await page.locator('.worker-pay-row').filter({hasText:'2026년 9월'}).click();
+    await page.waitForFunction(()=>document.getElementById('psPeriod').textContent==='2026년 9월 급여 명세서');
+    assert.equal(await page.evaluate(()=>getPayManageMonth().period),'2026-12');
+    assert.equal(await page.locator('#psHoliRateInput').isDisabled(),true);
+    assert.equal(await page.locator('#psSaveBtn').isVisible(),false);
+    assert.equal(await page.locator('#psConfirmBtn').isVisible(),false);
+    await page.evaluate(async()=>{
+      isAdminMode=true;
+      showScreen('scLaborStatus');
+      await changeLaborStatusMonth(-1);
+    });
+    assert.equal(await page.evaluate(()=>getPayManageMonth().period),'2026-12');
+    assert.equal(await page.evaluate(()=>getPayTableMonth().period),'2026-11');
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({result:'PASS',checks:['real app script chain','zero-rate legacy saved slip','weekly exclusions','320px/390px one-row layout','desktop rendering','uniform monetary fonts','comma-formatted numeric saving','signed amounts','image-capture amounts and memo','visible build version','update detection','unsaved-input cancellation','offline update status','empty legacy history hidden in administrator and worker lists','bonus-only history preserved'],artifactDir}));
+    console.log(JSON.stringify({result:'PASS',checks:['payroll and UI regressions','November/October/September/January card buttons','work-status month and back navigation','selected-month confirm and release','December sentinel unchanged','default December payslip','year boundary','monthly-table and labor-calendar isolation','worker historical read-only isolation'],artifactDir}));
   }finally{
     if(browser)await browser.close();
     await new Promise(resolve=>server.close(resolve));
