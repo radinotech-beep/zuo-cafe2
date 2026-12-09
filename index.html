@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#1D9E75">
-<meta name="zuo-version" content="2026.12.05.5">
+<meta name="zuo-version" content="2026.12.09.1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ZUO">
@@ -252,6 +252,15 @@ input:focus{border-color:var(--green)}
 .admin-cafe-item:last-child{border-bottom:none}
 .admin-cafe-name{flex:1;font-size:13px;font-weight:500;color:var(--t1)}
 .admin-cafe-pw{font-size:10px;color:var(--t3);margin-top:2px}
+.admin-cafe-info{flex:1;min-width:0}
+.admin-cafe-info .admin-cafe-name{display:flex;flex-wrap:wrap;align-items:center;gap:5px;overflow-wrap:anywhere}
+.admin-cafe-item.is-hidden{background:#f6f7f7}
+.admin-cafe-item.is-hidden .admin-cafe-info{opacity:.6}
+.admin-cafe-hidden-badge{flex:none;padding:2px 5px;border:1px solid #d4d7d7;border-radius:4px;font-size:10px;font-weight:400;color:#555;background:#fff}
+.admin-cafe-actions{display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:5px;max-width:170px}
+.admin-cafe-actions .admin-edit-btn{margin:0}
+.admin-hide-btn{border:1px solid #d4d7d7;border-radius:7px;padding:4px 9px;font-family:inherit;font-size:11px;font-weight:400;color:#555;background:#f1f3f3;cursor:pointer}
+.admin-hide-btn:disabled{opacity:.5;cursor:wait}
 .admin-edit-btn{background:none;border:1px solid var(--bd);border-radius:7px;padding:4px 9px;font-size:11px;color:var(--t2);cursor:pointer;margin-right:5px}
 .admin-del-btn{background:none;border:1px solid #fca5a5;border-radius:7px;padding:4px 9px;font-size:11px;color:var(--red);cursor:pointer}
 .add-cafe-btn{width:100%;padding:12px;border-radius:8px;border:none;background:var(--green);color:#fff;font-size:13px;font-weight:500;cursor:pointer}
@@ -1073,7 +1082,7 @@ input:focus{border-color:var(--green)}
 
       <!-- 카드 푸터 -->
       <div style="padding:10px 18px;background:#fafafa;border-top:1px solid var(--bd);display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;align-items:center">
-        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.05.5</div>
+        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.09.1</div>
         <div style="font-size:10px;color:var(--t3)" id="psIssuedAt"></div>
       </div>
     </div>
@@ -1820,8 +1829,9 @@ function loadCafeMasterPw(){
 
 function renderCafeList(){
   const list=document.getElementById('cafeList');
-  if(!cafes.length){list.innerHTML=`<div style="text-align:center;padding:28px;font-size:13px;color:var(--t3)">등록된 카페가 없어요<br>관리자에게 문의해주세요</div>`;return;}
-  list.innerHTML=cafes.map(c=>{
+  const visibleCafes=cafes.filter(c=>c.hidden!==true);
+  if(!visibleCafes.length){list.innerHTML=`<div style="text-align:center;padding:28px;font-size:13px;color:var(--t3)">${cafes.length?'표시할 매장이 없어요':'등록된 카페가 없어요'}<br>관리자에게 문의해주세요</div>`;return;}
+  list.innerHTML=visibleCafes.map(c=>{
     const cm=colorMap[c.color||'green']||colorMap.green;
     return `<div class="cafe-card" onclick="selectCafe('${c.id}')">
       <div class="cafe-card-left">
@@ -2678,10 +2688,35 @@ function confirmRecover(){
   ADMIN_PW=np;localStorage.setItem('adminPw',np);closeRecover();alert('✅ 비밀번호가 재설정됐어요!');
 }
 
+const cafeVisibilityPending=new Set();
 function renderAdminCafeList(){
   const list=document.getElementById('adminCafeList');
   if(!cafes.length){list.innerHTML=`<div style="padding:14px;font-size:12px;color:var(--t3);text-align:center">등록된 카페가 없어요</div>`;return;}
-  list.innerHTML=cafes.map(c=>`<div class="admin-cafe-item"><div style="flex:1"><div class="admin-cafe-name">${c.name}</div><div class="admin-cafe-pw">비밀번호: ${c.password}</div></div><button class="admin-edit-btn" onclick="openEditCafe('${c.id}')">수정</button><button class="admin-del-btn" onclick="deleteCafe('${c.id}')">삭제</button></div>`).join('');
+  list.innerHTML=cafes.map(c=>`<div class="admin-cafe-item${c.hidden===true?' is-hidden':''}">
+    <div class="admin-cafe-info"><div class="admin-cafe-name">${escapeWorkText(c.name)}${c.hidden===true?'<span class="admin-cafe-hidden-badge">숨김</span>':''}</div><div class="admin-cafe-pw">비밀번호: ${escapeWorkText(c.password||'')}</div></div>
+    <div class="admin-cafe-actions"><button class="admin-edit-btn" onclick="openEditCafe('${c.id}')">수정</button><button class="admin-hide-btn" onclick="toggleCafeHidden('${c.id}')" ${cafeVisibilityPending.has(c.id)?'disabled':''}>${c.hidden===true?'숨김해제':'숨김'}</button><button class="admin-del-btn" onclick="deleteCafe('${c.id}')">삭제</button></div>
+  </div>`).join('');
+}
+
+async function toggleCafeHidden(id){
+  if(!document.getElementById('scAdmin').classList.contains('active')||cafeVisibilityPending.has(id))return false;
+  const cafe=cafes.find(c=>c.id===id);if(!cafe)return false;
+  const hidden=cafe.hidden!==true;
+  if(!confirm(hidden?'이 매장을 메인 화면에서 숨길까요? 데이터는 그대로 유지됩니다.':'다시 메인 화면에 표시할까요?'))return false;
+  cafeVisibilityPending.add(id);renderAdminCafeList();
+  try{
+    await db.collection('cafes').doc(id).update({hidden});
+    cafes=cafes.map(c=>c.id===id?{...c,hidden}:c);
+    renderCafeList();
+    showToast(hidden?'매장을 숨겼어요':'매장을 다시 표시했어요');
+    return true;
+  }catch(error){
+    console.error('cafe visibility:',error);
+    showToast('저장하지 못했어요. 다시 시도해주세요');
+    return false;
+  }finally{
+    cafeVisibilityPending.delete(id);renderAdminCafeList();
+  }
 }
 
 let selectedColor='green';
@@ -5080,9 +5115,9 @@ window.addEventListener('resize',()=>{
 loadCafes();
 </script>
 
-<script src="zuo-payroll.js?v=2026.12.05.5"></script>
-<script src="zuo-fixes.js?v=2026.12.05.5"></script>
-<script src="zuo-version.js?v=2026.12.05.5"></script>
+<script src="zuo-payroll.js?v=2026.12.09.1"></script>
+<script src="zuo-fixes.js?v=2026.12.09.1"></script>
+<script src="zuo-version.js?v=2026.12.09.1"></script>
 </body>
 </html>
 

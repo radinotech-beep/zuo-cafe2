@@ -49,6 +49,7 @@ const fixtures={
       window.__testWrites=[];
       window.__allowTestWrites=false;
       let idSequence=0;
+      const cafeListeners=new Set();
       const snapshot=(name,rows)=>{
         const docs=rows.map(row=>({id:row.id,data:()=>({...row}),ref:{id:row.id,collection:name}}));
         return {empty:!docs.length,docs,forEach:callback=>docs.forEach(callback)};
@@ -57,8 +58,17 @@ const fixtures={
         const filters=[];
         const q={where(key,op,value){filters.push([key,value]);return q;},limit(){return q;},orderBy(){return q;},
           async get(){return snapshot(name,(window.__fixtures[name]||[]).filter(row=>filters.every(([k,v])=>row[k]===v)));},
-          onSnapshot(callback){setTimeout(async()=>callback(await q.get()),0);return ()=>{};},
-          doc(id){return {id:id||'test-'+(++idSequence),collection:name};},add(){throw new Error('No direct writes permitted in browser test');}};
+          onSnapshot(callback){
+            const emit=async()=>callback(await q.get());
+            if(name==='cafes')cafeListeners.add(emit);
+            setTimeout(emit,0);return ()=>cafeListeners.delete(emit);
+          },
+          doc(id){return {id:id||'test-'+(++idSequence),collection:name,async update(value){
+            if(!window.__allowTestWrites||name!=='cafes'||Object.keys(value).join(',')!=='hidden')throw new Error('Only cafe hidden-field updates permitted');
+            const row=window.__fixtures.cafes.find(cafe=>cafe.id===id);if(!row)throw new Error('Missing cafe');
+            Object.assign(row,value);window.__testWrites.push({collection:name,id,fields:Object.keys(value)});
+            await Promise.all([...cafeListeners].map(emit=>emit()));
+          }};},add(){throw new Error('No direct writes permitted in browser test');}};
         return q;
       },batch(){
         const pending=[];
@@ -89,6 +99,56 @@ const fixtures={
     await page.waitForFunction(()=>getComputedStyle(document.getElementById('splash')).display==='none');
     await page.evaluate(()=>ZuoVersion.check());
     assert.match(await page.locator('#scHome .app-version-bar').innerText(),new RegExp(version.replaceAll('.','\\.')));
+    const retainedData=await page.evaluate(()=>JSON.stringify([window.__fixtures.employees,window.__fixtures.workHours,window.__fixtures.payslips]));
+    await page.evaluate(()=>{
+      window.__fixtures.cafes.push({id:'legacy',name:'기존 매장',password:'1111'},{id:'hidden',name:'숨긴 매장',password:'2222',hidden:true});
+      loadCafes();window.__allowTestWrites=true;goAdmin();
+    });
+    await page.locator('#adminPwInput').fill('admin1234');
+    await page.evaluate(()=>checkAdminPw());
+    await page.waitForFunction(()=>document.querySelectorAll('#adminCafeList .admin-cafe-item').length===3);
+    assert.equal(await page.locator('#cafeList .cafe-card').count(),2);
+    assert.equal(await page.locator('#adminCafeList .is-hidden').count(),1);
+    page.once('dialog',dialog=>dialog.dismiss());
+    await page.locator('#adminCafeList button[onclick="toggleCafeHidden(\'cafe\')"]').click();
+    assert.equal(await page.evaluate(()=>window.__testWrites.length),0);
+    for(const id of ['cafe','legacy']){
+      page.once('dialog',dialog=>{assert.match(dialog.message(),/데이터는 그대로 유지됩니다/);return dialog.accept();});
+      await page.locator(`#adminCafeList button[onclick="toggleCafeHidden('${id}')"]`).click();
+      await page.waitForFunction(id=>window.__fixtures.cafes.find(cafe=>cafe.id===id).hidden===true,id);
+    }
+    assert.equal(await page.locator('#cafeList .cafe-card').count(),0);
+    assert.match(await page.locator('#cafeList').innerText(),/표시할 매장이 없어요/);
+    assert.equal(await page.locator('#adminCafeList .is-hidden').count(),3);
+    await page.screenshot({path:path.join(artifactDir,'task56-hidden-admin-mobile.png'),fullPage:true});
+    await page.setViewportSize({width:320,height:740});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    await page.screenshot({path:path.join(artifactDir,'task56-hidden-admin-narrow.png'),fullPage:true});
+    await page.evaluate(()=>showScreen('scHome'));
+    await page.screenshot({path:path.join(artifactDir,'task56-all-hidden-home.png'),fullPage:true});
+    await page.evaluate(()=>showScreen('scAdmin'));
+    page.once('dialog',dialog=>{assert.match(dialog.message(),/다시 메인 화면에 표시/);return dialog.accept();});
+    await page.locator('#adminCafeList button[onclick="toggleCafeHidden(\'cafe\')"]').click();
+    await page.waitForFunction(()=>document.querySelectorAll('#cafeList .cafe-card').length===1);
+    await page.evaluate(async()=>{
+      currentCafe={...window.__fixtures.cafes[0]};currentWorkerEmp=window.__fixtures.employees[0];isAdminMode=false;
+      showScreen('scSvcWorker');
+      await db.collection('cafes').doc('cafe').update({hidden:true});
+    });
+    assert.equal(await page.evaluate(()=>hasWorkerSession()),true);
+    assert.equal(await page.locator('#scSvcWorker').evaluate(el=>el.classList.contains('active')),true);
+    assert.equal(await page.evaluate(()=>currentCafe.id),'cafe');
+    assert.equal(await page.locator('#cafeList .cafe-card').count(),0);
+    assert.equal(await page.evaluate(()=>JSON.stringify([window.__fixtures.employees,window.__fixtures.workHours,window.__fixtures.payslips])),retainedData);
+    await page.evaluate(async()=>{
+      await db.collection('cafes').doc('cafe').update({hidden:false});
+      await db.collection('cafes').doc('legacy').update({hidden:false});
+      goHome();
+    });
+    await page.waitForFunction(()=>document.querySelectorAll('#cafeList .cafe-card').length===2);
+    assert.equal(await page.evaluate(()=>currentWorkerEmp),null);
+    assert.ok((await page.evaluate(()=>window.__testWrites)).every(write=>write.collection==='cafes'&&write.fields.join(',')==='hidden'));
+    await page.setViewportSize({width:390,height:844});
     await page.evaluate(async()=>{
       currentCafe={...window.__fixtures.cafes[0]};
       employees=window.__fixtures.employees;
