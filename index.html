@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#1D9E75">
-<meta name="zuo-version" content="2026.12.09.1">
+<meta name="zuo-version" content="2026.12.28.1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="ZUO">
@@ -907,6 +907,7 @@ input:focus{border-color:var(--green)}
       </select>
     </div>
     <div class="fr"><label class="fl">연락처</label><input type="tel" id="empPhone" placeholder="010-0000-0000"></div>
+    <button id="empPrivateLink" type="button" hidden onclick="openEmployeeInfo('edit')">주민번호·계좌 보기</button>
     <div class="fr"><label class="fl">주민등록번호</label><input type="text" id="empRrn" placeholder="000000-0000000" maxlength="14" oninput="formatRrn(this)"></div>
     <div class="fr"><label class="fl">주소</label><input type="text" id="empAddr" placeholder="주소 입력"></div>
     <div class="fr">
@@ -1082,7 +1083,7 @@ input:focus{border-color:var(--green)}
 
       <!-- 카드 푸터 -->
       <div style="padding:10px 18px;background:#fafafa;border-top:1px solid var(--bd);display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;align-items:center">
-        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.09.1</div>
+        <div style="font-size:10px;color:var(--t3)" data-zuo-version>ZUO v2026.12.28.1</div>
         <div style="font-size:10px;color:var(--t3)" id="psIssuedAt"></div>
       </div>
     </div>
@@ -3404,8 +3405,14 @@ async function deleteEmp(id,name){
 }
 
 let editingEmpId=null;
+let savingEmp=false;
+function empPrivateFields(editing){
+  for(const id of ['empRrn','empAddr','empBank'])document.getElementById(id).closest('.fr').hidden=editing;
+  document.getElementById('empPrivateLink').hidden=!editing;
+}
 function setupEmpAdd(){
   editingEmpId=null;
+  empPrivateFields(false);
   document.getElementById('empAddTitle').textContent='직원 등록';
   ['empName','empPhone','empAddr','empBank','empAcct','empPw','empRrn'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('empRate').value='10320';
@@ -3415,13 +3422,11 @@ function setupEmpAdd(){
 function setupEmpEdit(id){
   const emp=employees.find(e=>e.id===id);if(!emp)return;
   editingEmpId=id;
+  empPrivateFields(true);
   document.getElementById('empAddTitle').textContent='직원 수정';
   document.getElementById('empName').value=emp.name||'';
   document.getElementById('empPhone').value=emp.phone||'';
-  document.getElementById('empRrn').value=emp.rrn||'';
-  document.getElementById('empAddr').value=emp.addr||'';
-  document.getElementById('empBank').value=emp.bank||'';
-  document.getElementById('empAcct').value=emp.acct||'';
+  ['empRrn','empAddr','empBank','empAcct'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('empRate').value=emp.rate||10320;
   document.getElementById('empHoliRate').value=(emp.holidayRate!==undefined&&emp.holidayRate!==null)?emp.holidayRate:'';
   document.getElementById('empType').value=emp.empType||'정규직';
@@ -3429,16 +3434,37 @@ function setupEmpEdit(id){
   showScreen('scEmpAdd');
 }
 async function saveEmp(){
+  if(savingEmp)return;
   const name=document.getElementById('empName').value.trim();
   if(!name){alert('이름을 입력해주세요');return;}
+  if(name.length>100){alert('이름은 100자 이내로 입력해주세요');return;}
   const holiRateRaw=document.getElementById('empHoliRate').value;
   const holiRate=holiRateRaw===''?null:parseInt(holiRateRaw);
-  const data={cafeId:currentCafe.id,name,empType:document.getElementById('empType').value,phone:document.getElementById('empPhone').value.trim(),rrn:document.getElementById('empRrn').value.trim(),addr:document.getElementById('empAddr').value.trim(),bank:document.getElementById('empBank').value.trim(),acct:document.getElementById('empAcct').value.trim(),rate:parseInt(document.getElementById('empRate').value)||10320,holidayRate:holiRate};
+  const data={cafeId:currentCafe.id,name,empType:document.getElementById('empType').value,phone:document.getElementById('empPhone').value.trim(),rate:parseInt(document.getElementById('empRate').value)||10320,holidayRate:holiRate};
   const pw=document.getElementById('empPw').value.trim();
   if(pw)data.password=pw;
-  if(editingEmpId){await db.collection('employees').doc(editingEmpId).update(data);}
-  else{data.createdAt=Date.now();if(!pw){alert('초기 비밀번호를 입력해주세요');return;}await db.collection('employees').add(data);}
-  showScreen('scEmpManage');
+  let privateData;
+  if(!editingEmpId){
+    if(!pw){alert('초기 비밀번호를 입력해주세요');return;}
+    privateData=Object.fromEntries(['rrn','acct','bank','addr'].map(key=>[key,document.getElementById('emp'+key[0].toUpperCase()+key.slice(1)).value.trim()]));
+    privateData.rrn=privateData.rrn.replace(/^([0-9]{6})-([0-9]{7})$/,'$1$2');
+    if(privateData.rrn!==''&&!/^[0-9]{13}$/.test(privateData.rrn)){alert('주민등록번호는 숫자 13자리로 입력해주세요');return;}
+    if(privateData.acct!==''&&(!/^[0-9-]{1,40}$/.test(privateData.acct)||!/[0-9]/.test(privateData.acct))){alert('계좌는 숫자를 포함해 숫자와 하이픈으로 40자 이내로 입력해주세요');return;}
+    if(privateData.bank.length>100||privateData.addr.length>500){alert('은행은 100자, 주소는 500자 이내로 입력해주세요');return;}
+  }
+  savingEmp=true;
+  try{
+    if(editingEmpId){await db.collection('employees').doc(editingEmpId).update(data);}
+    else{
+      data.createdAt=Date.now();
+      const ref=db.collection('employees').doc(),batch=db.batch();
+      batch.set(ref,data);
+      if(Object.values(privateData).some(Boolean))batch.set(db.collection('vault').doc(ref.id),{...privateData,payeeName:name,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      await batch.commit();
+    }
+    setupEmpAdd();showScreen('scEmpManage');
+  }catch{alert('직원 저장에 실패했습니다. 입력 내용을 확인하고 다시 시도해주세요');}
+  finally{savingEmp=false;}
 }
 
 // 급여 관리
@@ -4009,202 +4035,15 @@ async function renderPayTable(){
   document.getElementById('payTableTotal').textContent=money(sumNet);
 }
 
-async function exportExcel(){
-  const {year:payY,month:payM,period}=getPayTableMonth();
-  const daysInMonth=new Date(payY,payM+1,0).getDate();
-  const DAY_KR=['일','월','화','수','목','금','토'];
-  const empDataMap={};
-  for(const emp of employees){
-    const snap=await db.collection('workHours').where('empId','==',emp.id).where('period','==',period).get();
-    const days=getWorkDaysFromSnapshot(snap);
-    empDataMap[emp.id]={emp,days};
-  }
-  const wb=XLSX.utils.book_new();
-  const ws={};
-  const range={s:{r:0,c:0},e:{r:0,c:0}};
-  const solid={style:'thin',color:{rgb:'000000'}};
-  const solidMed={style:'medium',color:{rgb:'000000'}};
-  const bdr={top:solid,bottom:solid,left:solid,right:solid};
-  const bdrMed={top:solidMed,bottom:solidMed,left:solidMed,right:solidMed};
-  const bdrHdr={top:solidMed,bottom:solidMed,left:solid,right:solid};
-  const C_GREEN={fgColor:{rgb:'1D9E75'}};
-  const C_SAT={fgColor:{rgb:'BDD7EE'}};
-  const C_SUN={fgColor:{rgb:'FCE4D6'}};
-  const C_DAY={fgColor:{rgb:'E2EFDA'}};
-  const C_SUM={fgColor:{rgb:'E1F5EE'}};
-  const C_PAY={fgColor:{rgb:'FAEEDA'}};
-  const C_TOTAL={fgColor:{rgb:'FFF2CC'}};
-  const C_ALT={fgColor:{rgb:'F5F5F5'}};
-  const C_WHITE={fgColor:{rgb:'FFFFFF'}};
-  const FMT_WON='"₩"#,##0';
-  const FMT_HRS='0.0"h"';
-  function cell(v,o={}){
-    const {bold=false,color=null,fill=null,align='center',fmt=null,b=bdr,sz=9,wrap=false}=o;
-    const c={v,t:typeof v==='number'?'n':'s'};
-    const font={name:'맑은 고딕',sz};
-    if(bold)font.bold=true;
-    if(color)font.color={rgb:color};
-    c.s={font,alignment:{horizontal:align,vertical:'center',wrapText:wrap},border:b};
-    if(fill)c.s.fill={patternType:'solid',...fill};
-    if(fmt)c.z=fmt;
-    return c;
-  }
-  function sc(ws,r,c,cellObj){
-    const addr=XLSX.utils.encode_cell({r,c});
-    ws[addr]=cellObj;
-    if(r>range.e.r)range.e.r=r;
-    if(c>range.e.c)range.e.c=c;
-  }
-  const fixedCols=7;
-  const tailCols=8;
-  const totalCols=fixedCols+daysInMonth+tailCols;
-  // 행0: 타이틀
-  sc(ws,0,0,{v:`${payY}년 ${payM+1}월 급여 현황`,t:'s',s:{font:{name:'맑은 고딕',sz:14,bold:true,color:{rgb:'FFFFFF'}},fill:{patternType:'solid',...C_GREEN},alignment:{horizontal:'center',vertical:'center'},border:bdrMed}});
-  for(let c=1;c<totalCols;c++) sc(ws,0,c,{v:'',t:'s',s:{fill:{patternType:'solid',...C_GREEN},border:{top:solidMed,bottom:solidMed,left:solid,right:c===totalCols-1?solidMed:solid}}});
-  ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:totalCols-1}}];
-  // 행1: 헤더
-  let col=0;
-  ['이름','연락처','주소','은행','계좌번호','시급','메모'].forEach(h=>sc(ws,1,col++,cell(h,{bold:true,fill:C_GREEN,color:'FFFFFF',b:bdrHdr,wrap:true})));
-  for(let d=1;d<=daysInMonth;d++){
-    const dow=new Date(payY,payM,d).getDay();
-    const isSun=dow===0,isSat=dow===6;
-    sc(ws,1,col++,cell(d,{bold:true,fill:isSun?C_SUN:isSat?C_SAT:C_DAY,color:isSun||isSat?'C00000':'375623',b:bdrHdr}));
-  }
-  ['일근무\n시간','시급','시급\n합계','주휴\n합계','상여','기타','공제','실수령액'].forEach(h=>sc(ws,1,col++,cell(h,{bold:true,fill:C_PAY,color:'854F0B',b:bdrHdr,wrap:true})));
-  // 행2: 요일
-  col=0;
-  for(let i=0;i<fixedCols;i++) sc(ws,2,col++,cell('',{fill:C_GREEN,b:bdrHdr}));
-  for(let d=1;d<=daysInMonth;d++){
-    const dow=new Date(payY,payM,d).getDay();
-    const isSun=dow===0,isSat=dow===6;
-    sc(ws,2,col++,cell(DAY_KR[dow],{bold:true,fill:isSun?C_SUN:isSat?C_SAT:C_DAY,color:isSun||isSat?'C00000':'375623',b:bdrHdr}));
-  }
-  for(let i=0;i<tailCols;i++) sc(ws,2,col++,cell('',{fill:C_PAY,b:bdrHdr}));
-  // 행3~: 직원 데이터 (calcEmpPay 사용 - 월급여현황과 동일)
-  // Firebase에서 전체 직원 직접 조회
-  const excelEmpSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
-  const excelEmps=[];excelEmpSnap.forEach(d=>excelEmps.push({id:d.id,...d.data()}));
-  excelEmps.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
-  // calcEmpPay로 급여 미리 계산
-  const empPayMap={};
-  for(const emp of excelEmps){
-    empPayMap[emp.id]=await calcEmpPay(emp,period);
-  }
-  let row=3;
-  const dayTotals=new Array(daysInMonth).fill(0);
-  let grandTotal=0,grandBase=0,grandHoli=0,grandBonus=0,grandEtc=0,grandDeduct=0,grandNet=0;
-  for(let ei=0;ei<excelEmps.length;ei++){
-    const emp=excelEmps[ei];
-    if(!empPayMap[emp.id]?.hasData)continue;
-    const {days}=empDataMap[emp.id]||{days:{}};
-    const pay=empPayMap[emp.id]||{h:0,base:0,holi:0,bonus:0,etc:0,gross:0,totalDeduct:0,net:0};
-    const rowFill=ei%2===0?C_WHITE:C_ALT;
-    let totalHrs=0;
-    for(let d=1;d<=daysInMonth;d++) totalHrs+=(days[d]?.hours||0);
-    const holiRate=pay.holi>0&&pay.h>0?Math.round(pay.holi/(pay.h>0?1:1)):0;
-    const holiTotal=pay.holi;
-    const etc=pay.etc||0;
-    const bonus=pay.bonus||0;
-    grandBase+=pay.base;grandHoli+=holiTotal;grandBonus+=bonus;grandEtc+=etc;
-    grandDeduct+=pay.totalDeduct;grandNet+=pay.net;grandTotal+=pay.gross;
-    col=0;
-    sc(ws,row,col++,cell(emp.name,{bold:true,fill:{fgColor:{rgb:'D9EAD3'}},align:'center',b:bdr}));
-    sc(ws,row,col++,cell(emp.phone||'',{fill:rowFill,align:'center',b:bdr}));
-    sc(ws,row,col++,cell(emp.addr||'',{fill:rowFill,align:'left',b:bdr,wrap:true}));
-    sc(ws,row,col++,cell(emp.bank||'',{fill:rowFill,align:'center',b:bdr}));
-    sc(ws,row,col++,cell(emp.acct||'',{fill:rowFill,align:'center',b:bdr}));
-    sc(ws,row,col++,cell(emp.rate||0,{fill:rowFill,align:'center',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell('',{fill:rowFill,b:bdr}));
-    for(let d=1;d<=daysInMonth;d++){
-      const h=days[d]?.hours||0;
-      const note=days[d]?.note||'';
-      const dow=new Date(payY,payM,d).getDay();
-      const isSun=dow===0,isSat=dow===6;
-      const isWeekend=isSun||isSat;
-      const fill=h>0?(isSun?C_SUN:isSat?C_SAT:C_DAY):rowFill;
-      const isRed=note.includes('지각')||note.includes('조퇴')||note.includes('결근');
-      const color=isRed?'C00000':isWeekend&&h>0?'C00000':h>0?'375623':'CCCCCC';
-      sc(ws,row,col++,{v:h||'',t:h?'n':'s',s:{font:{name:'맑은 고딕',sz:9,bold:h>0,color:{rgb:color}},fill:{patternType:'solid',...fill},alignment:{horizontal:'center',vertical:'center'},border:bdr}});
-      if(h>0) dayTotals[d-1]+=h;
-    }
-    sc(ws,row,col++,cell(totalHrs,{bold:true,fill:C_SUM,color:'0F6E56',b:bdr,fmt:FMT_HRS}));
-    sc(ws,row,col++,cell(emp.rate||0,{fill:C_SUM,color:'0F6E56',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.base,{bold:true,fill:C_SUM,color:'0F6E56',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.holi,{fill:C_PAY,color:'854F0B',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.bonus,{fill:{fgColor:{rgb:'FCE4D6'}},color:'833C00',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.etc,{fill:{fgColor:{rgb:'FCE4D6'}},color:'833C00',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.totalDeduct,{fill:{fgColor:{rgb:'FCEBEB'}},color:'A32D2D',b:bdr,fmt:FMT_WON}));
-    sc(ws,row,col++,cell(pay.net,{bold:true,fill:C_TOTAL,color:'7F6000',b:bdr,fmt:FMT_WON}));
-    row++;
-  }
-  // 합계행
-  col=0;
-  const SB={top:solidMed,bottom:solidMed,left:solid,right:solid};
-  sc(ws,row,col++,cell('합계',{bold:true,fill:C_GREEN,color:'FFFFFF',b:bdrMed}));
-  for(let i=0;i<fixedCols-1;i++) sc(ws,row,col++,cell('',{fill:C_GREEN,b:SB}));
-  for(let d=0;d<daysInMonth;d++) sc(ws,row,col++,cell(dayTotals[d]||'',{bold:true,fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_HRS}));
-  sc(ws,row,col++,cell(dayTotals.reduce((a,b)=>a+b,0),{bold:true,fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_HRS}));
-  sc(ws,row,col++,cell('',{fill:C_GREEN,b:SB}));
-  sc(ws,row,col++,cell(grandBase,{bold:true,fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_WON}));
-  sc(ws,row,col++,cell(grandHoli,{bold:true,fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_WON}));
-  sc(ws,row,col++,cell(grandBonus,{fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_WON}));
-  sc(ws,row,col++,cell(grandEtc,{fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_WON}));
-  sc(ws,row,col++,cell(grandDeduct,{fill:C_GREEN,color:'FFFFFF',b:SB,fmt:FMT_WON}));
-  sc(ws,row,col++,cell(grandNet,{bold:true,fill:C_GREEN,color:'FFFFFF',b:{top:solidMed,bottom:solidMed,left:solid,right:solidMed},fmt:FMT_WON}));
-  ws['!cols']=[{wch:8},{wch:13},{wch:26},{wch:6},{wch:16},{wch:10},{wch:8},...Array(daysInMonth).fill({wch:4.2}),{wch:7},{wch:10},{wch:11},{wch:10},{wch:4},{wch:11},{wch:8},{wch:12}];
-  ws['!rows']=[{hpt:22},{hpt:30},{hpt:18},...Array(excelEmps.length).fill({hpt:18}),{hpt:20}];
-  ws['!ref']=XLSX.utils.encode_range(range);
-  XLSX.utils.book_append_sheet(wb,ws,`${payY}년 ${payM+1}월`);
-  XLSX.writeFile(wb,`급여현황_${payY}년${payM+1}월.xlsx`);
+function openEmployeeInfo(kind){
+  const cafe=encodeURIComponent(currentCafe.id);
+  const target=kind==='edit'?'emp='+encodeURIComponent(editingEmpId):'month='+encodeURIComponent(getPayTableMonth().period);
+  window.open('https://cafe-schdule.firebaseapp.com/index.html#do='+kind+'&cafe='+cafe+'&'+target,'_blank','noopener');
 }
 
-async function exportBankTransferExcel(){
-  const {year:payY,month:payM,period}=getPayTableMonth();
-  const empSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
-  const allEmps=[];empSnap.forEach(d=>allEmps.push({id:d.id,...d.data()}));
-  allEmps.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
-  const transferRows=[
-    ['입금은행','입금계좌번호','이체금액','수취인','공란','공란','받는분 통장표시내용','내 통장표시내용']
-  ];
-  const missingRows=[
-    ['이름','은행','계좌번호','실수령액','확인사항']
-  ];
-  let total=0,count=0;
-  for(const emp of allEmps){
-    const pay=await calcEmpPay(emp,period);
-    if(emp.resigned&&!pay.hasData)continue;
-    if(!pay.hasData||pay.net<=0)continue;
-    const bank=(emp.bank||'').trim();
-    const acct=(emp.acct||'').replace(/[-\s]/g,'').trim();
-    const name=(emp.name||'').trim();
-    if(!bank||!acct){
-      missingRows.push([name,bank,acct,pay.net,!bank&&!acct?'은행/계좌 누락':!bank?'은행 누락':'계좌 누락']);
-      continue;
-    }
-    transferRows.push([bank,acct,pay.net,name,'','',`월급여`,`${name}급여`]);
-    total+=pay.net;count++;
-  }
-  if(count===0&&missingRows.length===1){showToast('내보낼 은행 이체 대상이 없어요');return;}
-  const wb=XLSX.utils.book_new();
-  const ws=XLSX.utils.aoa_to_sheet(transferRows);
-  ws['!cols']=[{wch:12},{wch:22},{wch:12},{wch:12},{wch:8},{wch:8},{wch:18},{wch:16}];
-  XLSX.utils.book_append_sheet(wb,ws,'은행이체');
-  const summary=XLSX.utils.aoa_to_sheet([
-    ['기간',`${payY}년 ${payM+1}월`],
-    ['이체 건수',count],
-    ['이체 합계',total],
-    ['작성 기준','월 급여 현황의 실수령액']
-  ]);
-  summary['!cols']=[{wch:12},{wch:24}];
-  XLSX.utils.book_append_sheet(wb,summary,'요약');
-  if(missingRows.length>1){
-    const miss=XLSX.utils.aoa_to_sheet(missingRows);
-    miss['!cols']=[{wch:12},{wch:12},{wch:20},{wch:12},{wch:16}];
-    XLSX.utils.book_append_sheet(wb,miss,'확인필요');
-  }
-  XLSX.writeFile(wb,`은행이체_${payY}년${payM+1}월.xlsx`);
-  showToast(`🏦 은행 이체 양식 ${count}건 내보냈어요`);
-}
+function exportExcel(){return openEmployeeInfo('pay');}
+
+function exportBankTransferExcel(){return openEmployeeInfo('bank');}
 // 주휴수당 계산기
 function openHoliCalc(){
   const curRate=document.getElementById('empRate').value||'';
@@ -4896,102 +4735,7 @@ async function saveProfit(){
   showToast('✅ 저장됐어요!');
 }
 
-async function exportDailyExcel(){
-  const {year:payY,month:payM,period}=getPayTableMonth();
-
-  // renderPayTable과 동일하게 Firebase에서 직접 전체 직원 조회
-  const empSnap=await db.collection('employees').where('cafeId','==',currentCafe.id).get();
-  const allEmps=[];empSnap.forEach(d=>allEmps.push({id:d.id,...d.data()}));
-  allEmps.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
-
-  const wb=XLSX.utils.book_new();
-  const ws={};
-  const range={s:{r:0,c:0},e:{r:0,c:0}};
-  const solid={style:'thin',color:{rgb:'000000'}};
-  const solidMed={style:'medium',color:{rgb:'000000'}};
-  const bdr={top:solid,bottom:solid,left:solid,right:solid};
-  const bdrMed={top:solidMed,bottom:solidMed,left:solidMed,right:solidMed};
-  const C_HEADER={fgColor:{rgb:'E2EFDA'}};
-  const C_ALT={fgColor:{rgb:'F5F5F5'}};
-  const C_TOTAL={fgColor:{rgb:'FFF2CC'}};
-  const FMT_WON='"₩"#,##0';
-
-  function cell(v,o={}){
-    const{bold=false,color=null,fill=null,align='center',fmt=null,b=bdr,sz=10,wrap=false}=o;
-    const c={v,t:typeof v==='number'?'n':'s'};
-    const font={name:'맑은 고딕',sz};
-    if(bold)font.bold=true;
-    if(color)font.color={rgb:color};
-    c.s={font,alignment:{horizontal:align,vertical:'center',wrapText:wrap},border:b};
-    if(fill)c.s.fill={patternType:'solid',...fill};
-    if(fmt)c.z=fmt;
-    return c;
-  }
-  function sc(ws,r,c,cellObj){
-    const addr=XLSX.utils.encode_cell({r,c});
-    ws[addr]=cellObj;
-    if(r>range.e.r)range.e.r=r;
-    if(c>range.e.c)range.e.c=c;
-  }
-
-  // 제목행
-  sc(ws,0,0,{v:`일용직 급여지급 명세서`,t:'s',s:{font:{name:'맑은 고딕',sz:14,bold:true},alignment:{horizontal:'center',vertical:'center'},border:bdrMed}});
-  for(let c=1;c<8;c++)sc(ws,0,c,{v:'',t:'s',s:{font:{name:'맑은 고딕',sz:14},border:{top:solidMed,bottom:solidMed,left:solid,right:c===7?solidMed:solid}}});
-  ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:7}}];
-
-  // 지급일 행
-  sc(ws,1,0,{v:`지급일 : (${payY}년 ${payM+1}월분)`,t:'s',s:{font:{name:'맑은 고딕',sz:10},alignment:{horizontal:'left',vertical:'center'},border:{}}});
-  sc(ws,1,4,{v:`연락가능한 e-mail : radinotech@gmail.com`,t:'s',s:{font:{name:'맑은 고딕',sz:10},alignment:{horizontal:'left',vertical:'center'},border:{}}});
-
-  // 헤더
-  const headers=['성    명','주민등록번호','주소','지급액','근무일수','연락처','은행','계좌'];
-  headers.forEach((h,i)=>sc(ws,2,i,cell(h,{bold:true,fill:C_HEADER,color:'0F6E56',b:bdrMed,sz:10})));
-
-  // 직원 데이터 - renderPayTable과 동일 로직
-  let row=3;
-  let grandTotal=0;
-  let empRowCount=0;
-  const includedEmps=[];
-
-  for(const emp of allEmps){
-    const pay=await calcEmpPay(emp,period);
-    // renderPayTable과 동일: 퇴사자는 데이터 있을 때만 포함
-    if(emp.resigned&&!pay.hasData)continue;
-    // 데이터 없는 재직자도 제외 (0원짜리 행 방지)
-    if(!pay.hasData)continue;
-
-    const rowFill=empRowCount%2===0?{fgColor:{rgb:'FFFFFF'}}:C_ALT;
-    grandTotal+=pay.net;
-
-    sc(ws,row,0,cell(emp.name,{bold:true,fill:rowFill,align:'center',b:bdr,sz:10}));
-    sc(ws,row,1,cell(emp.rrn||'',{fill:rowFill,align:'center',b:bdr,sz:10}));
-    sc(ws,row,2,cell(emp.addr||'',{fill:rowFill,align:'left',b:bdr,sz:9,wrap:true}));
-    sc(ws,row,3,cell(pay.net,{bold:true,fill:rowFill,align:'center',b:bdr,sz:10,fmt:FMT_WON}));
-    sc(ws,row,4,cell('',{fill:rowFill,align:'center',b:bdr,sz:10})); // 근무일수 공란
-    sc(ws,row,5,cell(emp.phone||'',{fill:rowFill,align:'center',b:bdr,sz:10}));
-    sc(ws,row,6,cell(emp.bank||'',{fill:rowFill,align:'center',b:bdr,sz:10}));
-    sc(ws,row,7,cell(emp.acct||'',{fill:rowFill,align:'center',b:bdr,sz:10}));
-    row++;
-    empRowCount++;
-  }
-
-  // 총계행
-  sc(ws,row,0,cell('총    계',{bold:true,fill:C_TOTAL,b:bdrMed,sz:11}));
-  sc(ws,row,1,cell('',{fill:C_TOTAL,b:bdrMed}));
-  sc(ws,row,2,cell('',{fill:C_TOTAL,b:bdrMed}));
-  sc(ws,row,3,cell(grandTotal,{bold:true,fill:C_TOTAL,b:bdrMed,sz:11,fmt:FMT_WON}));
-  sc(ws,row,4,cell('',{fill:C_TOTAL,b:bdrMed}));
-  sc(ws,row,5,cell('',{fill:C_TOTAL,b:bdrMed}));
-  sc(ws,row,6,cell('',{fill:C_TOTAL,b:bdrMed}));
-  sc(ws,row,7,cell('',{fill:C_TOTAL,b:bdrMed}));
-
-  ws['!cols']=[{wch:10},{wch:16},{wch:32},{wch:14},{wch:8},{wch:14},{wch:10},{wch:18}];
-  ws['!rows']=[{hpt:28},{hpt:16},{hpt:22},...Array(empRowCount).fill({hpt:20}),{hpt:22}];
-  ws['!ref']=XLSX.utils.encode_range(range);
-  XLSX.utils.book_append_sheet(wb,ws,`${payY}년 ${payM+1}월`);
-  XLSX.writeFile(wb,`세무사제출자료_${payY}년${payM+1}월.xlsx`);
-  showToast('✅ 세무사 제출 자료 내보내기 완료!');
-}
+function exportDailyExcel(){return openEmployeeInfo('tax');}
 
 
 // ===== Web Push 알림 =====
@@ -5115,9 +4859,9 @@ window.addEventListener('resize',()=>{
 loadCafes();
 </script>
 
-<script src="zuo-payroll.js?v=2026.12.09.1"></script>
-<script src="zuo-fixes.js?v=2026.12.09.1"></script>
-<script src="zuo-version.js?v=2026.12.09.1"></script>
+<script src="zuo-payroll.js?v=2026.12.28.1"></script>
+<script src="zuo-fixes.js?v=2026.12.28.1"></script>
+<script src="zuo-version.js?v=2026.12.28.1"></script>
 </body>
 </html>
 
